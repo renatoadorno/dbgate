@@ -19,30 +19,28 @@ pub fn extract_columns(row: &MySqlRow) -> Vec<ColumnMeta> {
     columns
 }
 
-/// Decodifica todas as células de uma `MySqlRow`.
-pub fn decode_row(row: &MySqlRow, column_count: usize) -> Vec<CellValue> {
+/// Decodifica todas as células de uma `MySqlRow`; célula ilegível é erro, nunca `NULL`.
+pub fn decode_row(row: &MySqlRow, column_count: usize) -> Result<Vec<CellValue>, sqlx::Error> {
     let mut values = Vec::with_capacity(column_count);
     for idx in 0..column_count {
-        values.push(decode_cell(row, idx));
+        values.push(decode_cell(row, idx)?);
     }
-    values
+    Ok(values)
 }
 
-fn decode_cell(row: &MySqlRow, idx: usize) -> CellValue {
-    match row.try_get_raw(idx) {
-        Ok(raw) if raw.is_null() => return CellValue::Null,
-        Err(_) => return CellValue::Null,
-        Ok(_) => {}
+fn decode_cell(row: &MySqlRow, idx: usize) -> Result<CellValue, sqlx::Error> {
+    if row.try_get_raw(idx)?.is_null() {
+        return Ok(CellValue::Null);
     }
 
     let type_name = row.columns()[idx].type_info().name().to_ascii_uppercase();
 
     if let Some(value) = decode_numeric_or_bool(row, idx, &type_name) {
-        return value;
+        return Ok(value);
     }
 
     if let Some(value) = decode_temporal_or_structured(row, idx, &type_name) {
-        return value;
+        return Ok(value);
     }
 
     decode_fallback(row, idx)
@@ -100,15 +98,14 @@ fn decode_temporal_or_structured(row: &MySqlRow, idx: usize, type_name: &str) ->
     }
 }
 
-fn decode_fallback(row: &MySqlRow, idx: usize) -> CellValue {
+/// O tipo específico falhou (ex.: data zerada `0000-00-00`): tenta texto e depois bytes crus.
+fn decode_fallback(row: &MySqlRow, idx: usize) -> Result<CellValue, sqlx::Error> {
     if let Ok(text) = row.try_get::<String, _>(idx) {
-        return CellValue::String(text);
+        return Ok(CellValue::String(text));
     }
-    if let Ok(bytes) = row.try_get::<Vec<u8>, _>(idx) {
-        return match String::from_utf8(bytes) {
-            Ok(text) => CellValue::String(text),
-            Err(err) => CellValue::Bytes(BytePreview::from_slice(err.as_bytes())),
-        };
+    let bytes = row.try_get::<Vec<u8>, _>(idx)?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(CellValue::String(text)),
+        Err(err) => Ok(CellValue::Bytes(BytePreview::from_slice(err.as_bytes()))),
     }
-    CellValue::String("<valor não decodificável>".to_string())
 }

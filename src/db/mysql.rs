@@ -259,7 +259,7 @@ async fn fetch_bounded_rows(
             truncated = true;
             break;
         }
-        rows.push(decode_row(&row, columns.len()));
+        rows.push(decode_row(&row, columns.len())?);
     }
 
     Ok(BoundedRows {
