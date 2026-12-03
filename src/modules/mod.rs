@@ -4,6 +4,7 @@
 //! (SQL externo pelo Query Guard, catálogo com parâmetros ligados) e entrega pelo Output
 //! Engine.
 
+pub mod data;
 pub mod database;
 pub mod inspection;
 pub mod rows;
@@ -11,6 +12,9 @@ mod session;
 
 pub use inspection::TableListing;
 pub use session::Session;
+
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::core::context::ExecutionContext;
 use crate::core::error::Result;
@@ -55,6 +59,34 @@ pub enum ToolRequest {
         /// Tabela pedida.
         table: String,
     },
+    /// Plano de execução de uma consulta de leitura.
+    Explain {
+        /// SQL a analisar.
+        sql: String,
+    },
+    /// Resumo de tabelas e tamanho do banco.
+    DatabaseSummary,
+    /// Contagem de registros de uma tabela.
+    CountRecords {
+        /// Tabela pedida.
+        table: String,
+        /// Usa as estatísticas do catálogo em vez de `COUNT(*)`.
+        estimate: bool,
+    },
+}
+
+/// JSON Schema de uma tabela com a amostra já protegida pelo Output Engine.
+#[derive(Debug, Clone, Serialize)]
+pub struct JsonSchemaReport {
+    /// Apelido da conexão consultada.
+    pub connection: String,
+    /// Tabela descrita.
+    pub table: String,
+    /// Documento JSON Schema (draft 2020-12).
+    pub json_schema: Value,
+    /// Linhas de exemplo redigidas e dentro do orçamento.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub samples: Option<ResultEnvelope>,
 }
 
 /// Envelope pronto e o formato preferido da conexão para saída em pipe.
@@ -112,6 +144,31 @@ impl<S: SecretStore> Gateway<S> {
         })
     }
 
+    /// Gera o JSON Schema da tabela; a amostra fica limitada a `max_inline_rows`.
+    pub async fn json_schema(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        table: &str,
+        samples: u64,
+    ) -> Result<JsonSchemaReport> {
+        let config = self.resolve(connection)?;
+        let session = Session::open(&config, ctx, &self.pools)?;
+        let engine = OutputEngine::new(&config.output, &self.hasher)?;
+        let max_samples = u64::try_from(config.output.max_inline_rows).unwrap_or(u64::MAX);
+        let parts = data::json_schema(&session, table, samples.min(max_samples)).await?;
+        let samples = match parts.samples {
+            Some(rows) => Some(engine.prepare(rows, &self.cache)?),
+            None => None,
+        };
+        Ok(JsonSchemaReport {
+            connection: config.alias.to_string(),
+            table: parts.table,
+            json_schema: parts.json_schema,
+            samples,
+        })
+    }
+
     /// Fecha os pools abertos.
     pub async fn close(&self) {
         self.pools.close_all().await;
@@ -134,5 +191,10 @@ async fn dispatch(session: &Session<'_>, request: &ToolRequest) -> Result<QueryR
         }
         ToolRequest::TableIndexes { table } => inspection::table_indexes(session, table).await,
         ToolRequest::TableRelations { table } => inspection::table_relations(session, table).await,
+        ToolRequest::Explain { sql } => database::explain(session, sql).await,
+        ToolRequest::DatabaseSummary => data::database_summary(session).await,
+        ToolRequest::CountRecords { table, estimate } => {
+            data::count_records(session, table, *estimate).await
+        }
     }
 }

@@ -19,6 +19,9 @@ fn read_request(command: Command) -> (TargetArgs, ToolRequest) {
         Command::Schema(args) => args.into_parts(),
         Command::Indexes(args) => args.into_indexes(),
         Command::Relations(args) => args.into_relations(),
+        Command::Explain(args) => args.into_parts(),
+        Command::Summary(target) => (target, ToolRequest::DatabaseSummary),
+        Command::Count(args) => args.into_parts(),
         other => panic!("subcomando sem pedido de leitura: {other:?}"),
     }
 }
@@ -71,6 +74,33 @@ fn schema_takes_several_tables() {
         }
     );
     assert!(Cli::try_parse_from(["dbgate", "schema"]).is_err());
+}
+
+#[test]
+fn data_commands_map_to_their_request() {
+    let (_, count) = read_request(parse(&["count", "orders", "--estimate"]));
+    let (_, explain) = read_request(parse(&["explain", "SELECT 1"]));
+    let (target, summary) = read_request(parse(&["summary", "-c", "dev"]));
+    assert_eq!(
+        count,
+        ToolRequest::CountRecords {
+            table: "orders".to_string(),
+            estimate: true,
+        }
+    );
+    assert_eq!(
+        explain,
+        ToolRequest::Explain {
+            sql: "SELECT 1".to_string()
+        }
+    );
+    assert_eq!(summary, ToolRequest::DatabaseSummary);
+    assert_eq!(target.connection.as_deref(), Some("dev"));
+
+    let Command::JsonSchema(args) = parse(&["json-schema", "orders"]) else {
+        panic!("json-schema deveria ser reconhecido");
+    };
+    assert_eq!(args.samples, 3, "padrão de amostras");
 }
 
 #[test]

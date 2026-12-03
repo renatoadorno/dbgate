@@ -91,6 +91,65 @@ pub struct TableArgs {
     pub table: String,
 }
 
+/// Argumentos de `dbgate count`.
+#[derive(Debug, Args)]
+pub struct CountArgs {
+    /// Conexão e formato.
+    #[command(flatten)]
+    pub target: TargetArgs,
+
+    /// Tabela a contar.
+    pub table: String,
+
+    /// Usa a estimativa das estatísticas do InnoDB, sem varrer a tabela.
+    #[arg(long)]
+    pub estimate: bool,
+}
+
+impl CountArgs {
+    /// Separa o pedido da conexão e do formato.
+    pub fn into_parts(self) -> (TargetArgs, ToolRequest) {
+        let request = ToolRequest::CountRecords {
+            table: self.table,
+            estimate: self.estimate,
+        };
+        (self.target, request)
+    }
+}
+
+/// Argumentos de `dbgate explain`.
+#[derive(Debug, Args)]
+pub struct ExplainArgs {
+    /// Conexão e formato.
+    #[command(flatten)]
+    pub target: TargetArgs,
+
+    /// Consulta `SELECT`/`WITH` a analisar.
+    pub sql: String,
+}
+
+impl ExplainArgs {
+    /// Separa o pedido da conexão e do formato.
+    pub fn into_parts(self) -> (TargetArgs, ToolRequest) {
+        (self.target, ToolRequest::Explain { sql: self.sql })
+    }
+}
+
+/// Argumentos de `dbgate json-schema`.
+#[derive(Debug, Args)]
+pub struct JsonSchemaArgs {
+    /// Conexão e formato (`json` indentado ou `compact`).
+    #[command(flatten)]
+    pub target: TargetArgs,
+
+    /// Tabela a descrever.
+    pub table: String,
+
+    /// Linhas de exemplo redigidas (0 desliga; teto `max_inline_rows`).
+    #[arg(long, default_value_t = 3)]
+    pub samples: u64,
+}
+
 impl TableArgs {
     /// Pedido de índices da tabela.
     pub fn into_indexes(self) -> (TargetArgs, ToolRequest) {

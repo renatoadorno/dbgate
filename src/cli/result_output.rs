@@ -4,8 +4,9 @@ use std::io::{self, IsTerminal};
 
 use owo_colors::OwoColorize;
 
+use crate::cli::tools::JsonSchemaArgs;
 use crate::core::context::ExecutionContext;
-use crate::core::error::Result;
+use crate::core::error::{DbgateError, Result};
 use crate::core::model::{ConnectionAlias, OutputFormat, OutputMode};
 use crate::modules::{Gateway, ToolRequest};
 use crate::output::ResultEnvelope;
@@ -34,6 +35,48 @@ pub(crate) async fn run_tool<S: SecretStore>(
     )?;
     sweep_cache(gateway.cache());
     Ok(())
+}
+
+/// Gera o JSON Schema da tabela; sai só em JSON (indentado no terminal ou com `-f json`).
+pub(crate) async fn run_json_schema<S: SecretStore>(
+    gateway: &Gateway<S>,
+    ctx: &ExecutionContext,
+    args: JsonSchemaArgs,
+    mode: OutputMode,
+) -> Result<()> {
+    let layout = match resolve_format(args.target.format, mode, OutputFormat::Compact) {
+        OutputFormat::Compact => JsonLayout::Minified,
+        OutputFormat::Json | OutputFormat::Table => JsonLayout::Indented,
+        OutputFormat::Jsonl | OutputFormat::Csv | OutputFormat::Tsv => {
+            return Err(DbgateError::invalid_input(
+                "`json-schema` sai só em JSON.",
+                Some("Use `-f json` ou `-f compact`."),
+            ));
+        }
+    };
+    let alias = parse_alias(args.target.connection)?;
+    sweep_cache(gateway.cache());
+    let report = gateway
+        .json_schema(ctx, alias.as_ref(), &args.table, args.samples)
+        .await;
+    gateway.close().await;
+    let report = report?;
+
+    let serialized = match layout {
+        JsonLayout::Minified => serde_json::to_string(&report),
+        JsonLayout::Indented => serde_json::to_string_pretty(&report),
+    };
+    let body = serialized.map_err(|err| DbgateError::SerializationError {
+        details: err.to_string(),
+    })?;
+    println!("{body}");
+    sweep_cache(gateway.cache());
+    Ok(())
+}
+
+enum JsonLayout {
+    Minified,
+    Indented,
 }
 
 /// Converte o `-c <apelido>` opcional no tipo validado.

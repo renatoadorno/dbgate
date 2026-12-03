@@ -9,7 +9,7 @@ pub mod tools;
 
 use clap::{Parser, Subcommand};
 
-use crate::cli::result_output::run_tool;
+use crate::cli::result_output::{run_json_schema, run_tool};
 use crate::core::context::ExecutionContext;
 use crate::core::error::Result;
 use crate::core::model::OutputMode;
@@ -67,6 +67,18 @@ pub enum Command {
 
     /// Mostra as chaves estrangeiras que saem da tabela e que apontam para ela.
     Relations(tools::TableArgs),
+
+    /// Mostra o plano de execução de uma consulta e alertas de custo.
+    Explain(tools::ExplainArgs),
+
+    /// Resume tabelas, views e tamanho do banco.
+    Summary(tools::TargetArgs),
+
+    /// Conta os registros de uma tabela (exato ou estimado).
+    Count(tools::CountArgs),
+
+    /// Gera o JSON Schema de uma tabela com amostra redigida.
+    JsonSchema(tools::JsonSchemaArgs),
 }
 
 /// Ponto de entrada principal da CLI.
@@ -89,6 +101,15 @@ pub async fn run() -> CliOutcome {
         Command::Schema(args) => run_read(args.into_parts(), &ctx, output_mode).await,
         Command::Indexes(args) => run_read(args.into_indexes(), &ctx, output_mode).await,
         Command::Relations(args) => run_read(args.into_relations(), &ctx, output_mode).await,
+        Command::Explain(args) => run_read(args.into_parts(), &ctx, output_mode).await,
+        Command::Summary(target) => {
+            run_read((target, ToolRequest::DatabaseSummary), &ctx, output_mode).await
+        }
+        Command::Count(args) => run_read(args.into_parts(), &ctx, output_mode).await,
+        Command::JsonSchema(args) => match keyring_gateway() {
+            Ok(gateway) => run_json_schema(&gateway, &ctx, args, output_mode).await,
+            Err(err) => Err(err),
+        },
     };
 
     CliOutcome {

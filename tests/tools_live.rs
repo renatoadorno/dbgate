@@ -235,6 +235,120 @@ async fn indexes_list_columns_in_index_order() {
 
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn summary_and_counts_respect_the_policy() {
+    let live = Live::reader();
+
+    let summary = live
+        .run(ToolRequest::DatabaseSummary)
+        .await
+        .expect("resumo");
+    let exact = live
+        .run(ToolRequest::CountRecords {
+            table: "customers".to_string(),
+            estimate: false,
+        })
+        .await
+        .expect("contagem exata");
+    let estimate = live
+        .run(ToolRequest::CountRecords {
+            table: "customers".to_string(),
+            estimate: true,
+        })
+        .await
+        .expect("contagem estimada");
+    let blocked = live
+        .run(ToolRequest::CountRecords {
+            table: "vault_secrets".to_string(),
+            estimate: false,
+        })
+        .await
+        .expect_err("tabela negada");
+
+    assert_eq!(column(&summary, "database_name"), [json!("app")]);
+    assert_eq!(column(&summary, "tables"), [json!(4)]);
+    assert_eq!(column(&summary, "views"), [json!(1)]);
+    assert_eq!(summary.warnings.len(), 1, "a política restringe tabelas");
+    assert_eq!(column(&exact, "total"), [json!(3)]);
+    assert_eq!(column_names(&estimate), ["estimated_total"]);
+    assert_eq!(estimate.warnings.len(), 1);
+    assert_eq!(blocked.code(), ErrorCode::BlockedTableAccess);
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn explain_flags_full_scans_and_refuses_non_select() {
+    let live = Live::reader();
+
+    let plan = live
+        .run(ToolRequest::Explain {
+            sql: "SELECT * FROM customers WHERE email LIKE '%a%'".to_string(),
+        })
+        .await
+        .expect("plano");
+    let refused = live
+        .run(ToolRequest::Explain {
+            sql: "SHOW TABLES".to_string(),
+        })
+        .await
+        .expect_err("só SELECT");
+    let denied = live
+        .run(ToolRequest::Explain {
+            sql: "SELECT * FROM vault_secrets".to_string(),
+        })
+        .await
+        .expect_err("tabela negada também no explain");
+
+    assert_eq!(column(&plan, "type"), [json!("ALL")]);
+    assert_eq!(column(&plan, "table"), [json!("customers")]);
+    let mut full_scan = false;
+    for warning in &plan.warnings {
+        full_scan |= warning.contains("full table scan");
+    }
+    assert!(
+        full_scan,
+        "faltou o alerta de full scan: {:?}",
+        plan.warnings
+    );
+    assert_eq!(refused.code(), ErrorCode::InvalidInput);
+    assert_eq!(denied.code(), ErrorCode::BlockedTableAccess);
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn json_schema_maps_column_types_and_redacts_samples() {
+    let live = Live::reader();
+
+    let report = live
+        .gateway
+        .json_schema(&ExecutionContext::mcp(), None, "customers", 2)
+        .await;
+    live.gateway.close().await;
+    let report = report.expect("json schema");
+
+    let props = &report.json_schema["properties"];
+    assert_eq!(props["is_vip"]["type"], json!("boolean"));
+    assert_eq!(props["status"]["enum"], json!(["active", "blocked"]));
+    assert_eq!(props["created_at"]["format"], json!("date-time"));
+    assert_eq!(props["api_token"]["type"], json!(["string", "null"]));
+    assert_eq!(
+        report.json_schema["required"],
+        json!(["id", "email", "created_at"])
+    );
+
+    let Some(samples) = report.samples else {
+        panic!("a amostra foi pedida");
+    };
+    assert_eq!(samples.returned_rows, 2);
+    let tokens = column(&samples, "api_token");
+    assert!(
+        !tokens.contains(&json!("tok-ana-123")),
+        "token vazou na amostra: {tokens:?}"
+    );
+    assert_eq!(samples.redacted_columns[0].column, "api_token");
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn relations_show_both_directions_without_denied_tables() {
     let live = Live::reader();
 
