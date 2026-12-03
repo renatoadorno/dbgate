@@ -4,5 +4,6 @@
 pub mod cli;
 pub mod core;
 pub mod db;
+pub mod output;
 pub mod secrets;
 pub mod security;

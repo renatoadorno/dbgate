@@ -15,7 +15,7 @@ use crate::core::context::ExecutionSource;
 pub use crate::core::types::{
     ConnectionAlias, DatabaseName, DbUser, DefaultAssignment, DefaultStatus, DriverKind,
     Environment, Host, HostDisplay, OutputFormat, OutputMode, ProdDefaultPolicy, RedactionAction,
-    SecretString, SecurityProfile, TlsMode,
+    SecretString, SecurityProfile, TlsMode, ValuePattern,
 };
 
 /// Regra de redação para colunas cujos nomes casam com o padrão glob.
@@ -24,6 +24,15 @@ pub struct RedactionRule {
     /// Padrão glob case-insensitive aplicado ao nome da coluna.
     pub column_pattern: String,
     /// Ação de mascaramento aplicada quando houver correspondência.
+    pub action: RedactionAction,
+}
+
+/// Regra de redação disparada pelo conteúdo da célula.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueRedactionRule {
+    /// Padrão de valor procurado no texto da célula.
+    pub pattern: ValuePattern,
+    /// Ação aplicada à célula inteira quando o padrão aparece.
     pub action: RedactionAction,
 }
 
@@ -135,6 +144,9 @@ pub struct OutputPolicy {
     pub default_format: OutputFormat,
     /// Regras de mascaramento de colunas sensíveis.
     pub redaction_rules: Vec<RedactionRule>,
+    /// Regras disparadas pelo conteúdo das células; conexões antigas recebem o conjunto padrão.
+    #[serde(default = "default_value_redaction_rules")]
+    pub value_rules: Vec<ValueRedactionRule>,
 }
 
 impl Default for OutputPolicy {
@@ -145,8 +157,27 @@ impl Default for OutputPolicy {
             max_cell_chars: DEFAULT_MAX_CELL_CHARS,
             default_format: OutputFormat::Compact,
             redaction_rules: default_redaction_rules(),
+            value_rules: default_value_redaction_rules(),
         }
     }
+}
+
+/// Constrói a lista padrão de regras por padrão de valor.
+pub fn default_value_redaction_rules() -> Vec<ValueRedactionRule> {
+    vec![
+        ValueRedactionRule {
+            pattern: ValuePattern::Jwt,
+            action: RedactionAction::Redact,
+        },
+        ValueRedactionRule {
+            pattern: ValuePattern::PemPrivateKey,
+            action: RedactionAction::Redact,
+        },
+        ValueRedactionRule {
+            pattern: ValuePattern::CardNumber,
+            action: RedactionAction::Mask,
+        },
+    ]
 }
 
 /// Constrói a lista padrão de regras de redação de colunas sensíveis.
@@ -471,6 +502,9 @@ pub struct ColumnMeta {
     pub name: String,
     /// Tipo SQL reportado pelo driver.
     pub type_name: String,
+    /// Nome original na tabela quando a coluna vem direto dela; ausente para expressões.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Valor tipado de célula preservando fidelidade dos tipos MySQL antes da formatação.

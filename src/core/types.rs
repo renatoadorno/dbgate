@@ -538,6 +538,18 @@ pub enum RedactionAction {
     Hash,
 }
 
+/// Padrão de valor sensível detectado no conteúdo da célula, independente do nome da coluna.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum ValuePattern {
+    /// Token JWT (`header.payload.assinatura` em base64url).
+    Jwt,
+    /// Chave privada em formato PEM.
+    PemPrivateKey,
+    /// Número de cartão de pagamento válido pelo algoritmo de Luhn.
+    CardNumber,
+}
+
 /// Formato preferencial de saída no motor de saída.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
 #[serde(rename_all = "lowercase")]
@@ -551,6 +563,8 @@ pub enum OutputFormat {
     Jsonl,
     /// Valores separados por vírgula.
     Csv,
+    /// Valores separados por tabulação.
+    Tsv,
     /// Tabela legível para terminal humano.
     Table,
 }

@@ -3,7 +3,7 @@
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use rust_decimal::Decimal;
 use sqlx::mysql::MySqlRow;
-use sqlx::{Column, Row, TypeInfo, ValueRef};
+use sqlx::{Column, ColumnOrigin, Row, TypeInfo, ValueRef};
 
 use crate::core::model::{BytePreview, CellValue, ColumnMeta};
 
@@ -11,9 +11,14 @@ use crate::core::model::{BytePreview, CellValue, ColumnMeta};
 pub fn extract_columns(row: &MySqlRow) -> Vec<ColumnMeta> {
     let mut columns = Vec::with_capacity(row.columns().len());
     for col in row.columns() {
+        let origin = match col.origin() {
+            ColumnOrigin::Table(table_column) => Some(table_column.name.to_string()),
+            ColumnOrigin::Expression | ColumnOrigin::Unknown => None,
+        };
         columns.push(ColumnMeta {
             name: col.name().to_string(),
             type_name: col.type_info().name().to_string(),
+            origin,
         });
     }
     columns

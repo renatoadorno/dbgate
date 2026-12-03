@@ -115,3 +115,29 @@ async fn readonly_execution_decodes_real_column_types() {
         CellValue::String("barra \\ invertida".to_string())
     );
 }
+
+#[tokio::test]
+#[ignore = "requer MySQL real: DBGATE_LIVE_HOST, _PORT, _USER, _PASSWORD e _DATABASE"]
+async fn column_metadata_keeps_original_name_behind_alias() {
+    let config = live_config();
+    let decision = QueryGuard::validate_readonly(
+        "SELECT label AS l, UPPER(label) AS u FROM samples ORDER BY id LIMIT 1",
+        &config.security,
+        &ExecutionContext::cli(),
+        None,
+    )
+    .expect("o guard deveria aprovar a leitura");
+
+    let manager = MysqlPoolManager::new();
+    let result = manager.execute_readonly(&config, &decision).await;
+    manager.close_all().await;
+    let result = result.expect("a leitura deveria rodar no servidor real");
+
+    assert_eq!(result.columns[0].name, "l");
+    assert_eq!(result.columns[0].origin.as_deref(), Some("label"));
+    assert_eq!(result.columns[1].name, "u");
+    assert_eq!(
+        result.columns[1].origin, None,
+        "expressão não tem coluna de origem"
+    );
+}
