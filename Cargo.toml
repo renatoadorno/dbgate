@@ -11,6 +11,7 @@ categories = ["command-line-utilities", "database"]
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
 futures-util = "0.3"
 globset = "0.4"
 inquire = "0.9"
@@ -36,3 +37,6 @@ zeroize = { version = "1", features = ["derive"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+tempfile = "3"

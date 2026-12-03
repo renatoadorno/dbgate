@@ -61,6 +61,10 @@ pub enum ErrorCode {
     BlockedUnsafeRewrite,
     /// Operação interativa cancelada pelo usuário.
     InteractiveCancelled,
+    /// Resultado paginado expirado ou inexistente no cache.
+    ResultNotFound,
+    /// Falha ao ler ou gravar o cache de resultados.
+    ResultCacheError,
 }
 
 /// Envelope estruturado de erro seguro para exibição em JSON ou retorno a agentes.
@@ -280,6 +284,20 @@ pub enum DbgateError {
     /// Cancelamento interativo via Ctrl+C ou Esc.
     #[error("Operação cancelada pelo usuário.")]
     InteractiveCancelled,
+
+    /// Resultado paginado expirado ou inexistente no cache.
+    #[error("Resultado \"{result_id}\" não encontrado: expirou ou já foi removido do cache.")]
+    ResultNotFound {
+        /// Identificador pedido.
+        result_id: String,
+    },
+
+    /// Falha de leitura ou escrita no cache de resultados.
+    #[error("Falha no cache de resultados: {details}")]
+    ResultCacheError {
+        /// Detalhe técnico com o caminho envolvido.
+        details: String,
+    },
 }
 
 /// Alias de resultado padrão do crate `dbgate`.
@@ -324,6 +342,8 @@ impl DbgateError {
             Self::BlockedLimitExceeded { .. } => ErrorCode::BlockedLimitExceeded,
             Self::BlockedUnsafeRewrite => ErrorCode::BlockedUnsafeRewrite,
             Self::InteractiveCancelled => ErrorCode::InteractiveCancelled,
+            Self::ResultNotFound { .. } => ErrorCode::ResultNotFound,
+            Self::ResultCacheError { .. } => ErrorCode::ResultCacheError,
         }
     }
 
@@ -371,7 +391,9 @@ impl DbgateError {
             | Self::BlockedSensitiveSchema { .. }
             | Self::BlockedTableAccess { .. }
             | Self::BlockedUnsafeRewrite
-            | Self::InteractiveCancelled => None,
+            | Self::InteractiveCancelled
+            | Self::ResultNotFound { .. }
+            | Self::ResultCacheError { .. } => None,
         }
     }
 
@@ -390,7 +412,10 @@ fn static_hint_for_code(code: ErrorCode) -> Option<&'static str> {
     if let Some(hint) = static_connection_hint(code) {
         return Some(hint);
     }
-    static_guard_hint(code)
+    if let Some(hint) = static_guard_hint(code) {
+        return Some(hint);
+    }
+    static_output_hint(code)
 }
 
 fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
@@ -435,7 +460,9 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedTableAccess
         | ErrorCode::BlockedLimitExceeded
         | ErrorCode::BlockedUnsafeRewrite
-        | ErrorCode::InteractiveCancelled => None,
+        | ErrorCode::InteractiveCancelled
+        | ErrorCode::ResultNotFound
+        | ErrorCode::ResultCacheError => None,
     }
 }
 
@@ -489,6 +516,46 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::DatabaseQueryError
         | ErrorCode::BlockedQueryTooLarge
         | ErrorCode::BlockedLimitExceeded
+        | ErrorCode::InteractiveCancelled
+        | ErrorCode::ResultNotFound
+        | ErrorCode::ResultCacheError => None,
+    }
+}
+
+fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
+    match code {
+        ErrorCode::ResultNotFound => Some(
+            "Resultados ficam no cache por tempo limitado: execute a consulta de novo para obter outro `result_id`.",
+        ),
+        ErrorCode::ResultCacheError => Some(
+            "Verifique as permissões do diretório de cache do dbgate ou limpe-o com `dbgate results clean`.",
+        ),
+        ErrorCode::InvalidInput
+        | ErrorCode::InvalidAlias
+        | ErrorCode::InvalidUri
+        | ErrorCode::ConnectionNotFound
+        | ErrorCode::ConnectionAlreadyExists
+        | ErrorCode::NoDefaultConnection
+        | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::KeyringUnavailable
+        | ErrorCode::KeyringError
+        | ErrorCode::SerializationError
+        | ErrorCode::DatabaseConnectionFailed
+        | ErrorCode::DatabaseTimeout
+        | ErrorCode::DatabaseQueryError
+        | ErrorCode::SqlSyntaxError
+        | ErrorCode::BlockedQueryTooLarge
+        | ErrorCode::BlockedExecutableComment
+        | ErrorCode::BlockedMultipleStatements
+        | ErrorCode::BlockedReadonlyMode
+        | ErrorCode::BlockedStatementType
+        | ErrorCode::BlockedLockingRead
+        | ErrorCode::BlockedFileExport
+        | ErrorCode::BlockedDangerousFunction
+        | ErrorCode::BlockedSensitiveSchema
+        | ErrorCode::BlockedTableAccess
+        | ErrorCode::BlockedLimitExceeded
+        | ErrorCode::BlockedUnsafeRewrite
         | ErrorCode::InteractiveCancelled => None,
     }
 }

@@ -4,7 +4,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 
 use globset::{GlobBuilder, GlobMatcher};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::error::{DbgateError, Result};
@@ -34,7 +34,7 @@ impl SessionHasher {
 }
 
 /// Motivo pelo qual a coluna teve valores protegidos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedactionReason {
     /// O nome (ou nome original) da coluna casou com uma regra.
@@ -58,7 +58,7 @@ impl From<ValuePattern> for RedactionReason {
 }
 
 /// Coluna que teve valores protegidos, informada ao agente no envelope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedactedColumn {
     /// Nome da coluna no resultado.
     pub column: String,

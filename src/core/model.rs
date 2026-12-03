@@ -543,12 +543,14 @@ pub struct BytePreview {
 }
 
 impl BytePreview {
+    /// Bytes mostrados na prévia; cobre um UUID em `BINARY(16)` inteiro.
+    pub const MAX_PREVIEW_BYTES: usize = 16;
+
     /// Constrói uma prévia segura de uma fatia binária sem despejar o conteúdo completo.
     pub fn from_slice(bytes: &[u8]) -> Self {
-        const MAX_PREVIEW_BYTES: usize = 16;
         let mut preview_hex = String::from("0x");
         for (idx, byte) in bytes.iter().enumerate() {
-            if idx >= MAX_PREVIEW_BYTES {
+            if idx >= Self::MAX_PREVIEW_BYTES {
                 preview_hex.push_str("...");
                 break;
             }
@@ -560,6 +562,11 @@ impl BytePreview {
             byte_len: bytes.len(),
             preview_hex,
         }
+    }
+
+    /// Indica se a prévia contém o valor inteiro.
+    pub fn is_complete(&self) -> bool {
+        self.byte_len <= Self::MAX_PREVIEW_BYTES
     }
 }
 
