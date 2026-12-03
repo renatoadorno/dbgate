@@ -3,6 +3,8 @@
 pub mod conn;
 mod json;
 pub mod query;
+mod result_output;
+pub mod results;
 
 use clap::{Parser, Subcommand};
 
@@ -46,6 +48,9 @@ pub enum Command {
 
     /// Executa uma consulta SQL de leitura protegida pelo Query Guard.
     Query(query::QueryArgs),
+
+    /// Lê por blocos ou limpa resultados que passaram do orçamento inline.
+    Results(results::ResultsArgs),
 }
 
 /// Ponto de entrada principal da CLI.
@@ -63,6 +68,7 @@ pub async fn run() -> CliOutcome {
             let repo = ConnectionRepository::new(KeyringSecretStore::new());
             query::execute(args, &repo, &ctx, output_mode).await
         }
+        Command::Results(args) => results::execute(args, output_mode),
     };
 
     CliOutcome {

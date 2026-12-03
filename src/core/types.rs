@@ -557,7 +557,7 @@ pub enum OutputFormat {
     /// Formato colunar enxuto otimizado para economia de tokens.
     #[default]
     Compact,
-    /// Array JSON padrão.
+    /// Envelope JSON indentado com cada linha como objeto.
     Json,
     /// Um objeto JSON por linha.
     Jsonl,

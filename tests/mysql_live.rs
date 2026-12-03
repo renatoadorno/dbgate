@@ -8,6 +8,9 @@ use dbgate::core::model::{
 };
 use dbgate::db::diagnostics;
 use dbgate::db::mysql::MysqlPoolManager;
+use dbgate::output::redaction::SessionHasher;
+use dbgate::output::spill::{CacheLimits, ResultCache};
+use dbgate::output::{ChunkRequest, OutputEngine, read_chunk};
 use dbgate::security::QueryGuard;
 
 fn env(name: &str) -> String {
@@ -140,4 +143,67 @@ async fn column_metadata_keeps_original_name_behind_alias() {
         result.columns[1].origin, None,
         "expressão não tem coluna de origem"
     );
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real: DBGATE_LIVE_HOST, _PORT, _USER, _PASSWORD e _DATABASE"]
+async fn real_rows_flow_through_output_engine_and_cache() {
+    let config = live_config();
+    let decision = QueryGuard::validate_readonly(
+        "SELECT id, label AS p, amount, payload, `raw`, maybe FROM samples ORDER BY id",
+        &config.security,
+        &ExecutionContext::cli(),
+        None,
+    )
+    .expect("o guard deveria aprovar a leitura");
+    let manager = MysqlPoolManager::new();
+    let result = manager.execute_readonly(&config, &decision).await;
+    manager.close_all().await;
+    let result = result.expect("a leitura deveria rodar no servidor real");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = ResultCache::open(dir.path().join("results"), CacheLimits::default())
+        .expect("cache temporário");
+    let mut policy = config.output.clone();
+    policy.max_inline_rows = 1;
+    policy
+        .redaction_rules
+        .push(dbgate::core::model::RedactionRule {
+            column_pattern: "label".to_string(),
+            action: dbgate::core::model::RedactionAction::Mask,
+        });
+    let hasher = SessionHasher::new();
+    let engine = OutputEngine::new(&policy, &hasher).expect("política válida");
+
+    let envelope = engine.prepare(result, &cache).expect("pipeline");
+
+    assert_eq!(envelope.total_rows, 2);
+    assert_eq!(envelope.returned_rows, 1);
+    assert_eq!(
+        envelope.rows[0],
+        [
+            serde_json::json!(1),
+            serde_json::json!("***"),
+            serde_json::json!("12.50"),
+            serde_json::json!({ "a": 1 }),
+            serde_json::json!("0x00ff10"),
+            serde_json::Value::Null,
+        ],
+        "o alias `p` não escapa da regra pelo nome original `label`"
+    );
+    let Some(result_id) = envelope.result_id else {
+        panic!("a segunda linha deveria ir ao cache");
+    };
+
+    let page = read_chunk(
+        &cache,
+        &ChunkRequest {
+            result_id,
+            offset: 1,
+            limit: None,
+            columns: Some(vec!["p".to_string()]),
+        },
+    )
+    .expect("página seguinte");
+    assert_eq!(page.rows, [[serde_json::json!("***tida")]]);
 }

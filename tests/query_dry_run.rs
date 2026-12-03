@@ -37,6 +37,7 @@ fn dry_run_args(sql: &str) -> QueryArgs {
         connection: None,
         limit: None,
         dry_run: true,
+        format: None,
     }
 }
 
