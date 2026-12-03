@@ -2,6 +2,7 @@
 
 use sqlparser::ast::Statement;
 use sqlparser::dialect::MySqlDialect;
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 
@@ -29,6 +30,12 @@ pub fn parse_single_statement(sql: &str, max_query_bytes: usize) -> Result<State
     }
 
     let dialect = MySqlDialect {};
+    if contains_limit_all(&dialect, sql) {
+        return Err(DbgateError::SqlSyntaxError {
+            details: "o MySQL não aceita `LIMIT ALL`; informe a quantidade de linhas".to_string(),
+        });
+    }
+
     let mut statements = match Parser::parse_sql(&dialect, sql) {
         Ok(stmts) => stmts,
         Err(err) => {
@@ -81,6 +88,30 @@ pub fn contains_mysql_executable_comment(sql: &str) -> bool {
         }
     }
 
+    false
+}
+
+/// O `sqlparser` aceita `LIMIT ALL` sem registrar cláusula, e a injeção viraria `LIMIT ALL LIMIT n`.
+fn contains_limit_all(dialect: &MySqlDialect, sql: &str) -> bool {
+    let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize() else {
+        return false;
+    };
+
+    let mut previous_was_limit = false;
+    for token in &tokens {
+        if let Token::Whitespace(_) = token {
+            continue;
+        }
+        let Token::Word(word) = token else {
+            previous_was_limit = false;
+            continue;
+        };
+        let is_keyword = word.quote_style.is_none();
+        if previous_was_limit && is_keyword && word.keyword == Keyword::ALL {
+            return true;
+        }
+        previous_was_limit = is_keyword && word.keyword == Keyword::LIMIT;
+    }
     false
 }
 

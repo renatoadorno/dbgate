@@ -7,13 +7,24 @@ use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::SecurityPolicy;
 use crate::security::inspector::{inspect_statement, is_allowed_show_variable};
-use crate::security::limit::enforce_limit_on_query;
+use crate::security::limit::plan_query_limit;
+use crate::security::parser::parse_single_statement;
+use crate::security::rewrite::{LimitEdit, build_effective_sql};
 use crate::security::{GuardDecision, StatementCategory, TableRef};
 
+struct ReadonlyAnalysis {
+    category: StatementCategory,
+    referenced_tables: Vec<TableRef>,
+    limit_edit: Option<LimitEdit>,
+}
+
 /// Avalia um único `Statement` AST sob as regras de leitura segura (`readonly`).
+///
+/// `sql` precisa ser exatamente o texto que gerou `statement`: a edição de `LIMIT`
+/// usa as posições do AST sobre ele.
 pub fn evaluate_readonly(
-    original_sql: &str,
-    statement: &mut Statement,
+    sql: &str,
+    statement: &Statement,
     policy: &SecurityPolicy,
     ctx: &ExecutionContext,
     override_limit: Option<u64>,
@@ -25,6 +36,34 @@ pub fn evaluate_readonly(
         ));
     }
 
+    let analysis = analyze_readonly(statement, policy, override_limit)?;
+    let effective_sql = build_effective_sql(sql, analysis.limit_edit)?;
+    if analysis.limit_edit.is_some() {
+        verify_rewritten_sql(&effective_sql, policy, override_limit, &analysis)?;
+    }
+
+    let mut warnings = Vec::new();
+    if let Some(edit) = analysis.limit_edit {
+        warnings.push(edit.warning());
+    }
+
+    Ok(GuardDecision {
+        request_id: ctx.request_id,
+        source: ctx.source,
+        original_sql: sql.to_string(),
+        effective_sql,
+        category: analysis.category,
+        referenced_tables: analysis.referenced_tables,
+        limit_applied: analysis.limit_edit.map(LimitEdit::limit),
+        warnings,
+    })
+}
+
+fn analyze_readonly(
+    statement: &Statement,
+    policy: &SecurityPolicy,
+    override_limit: Option<u64>,
+) -> Result<ReadonlyAnalysis> {
     let category = classify_statement(statement);
     ensure_readonly_category(category, statement)?;
     validate_explain_inner(statement)?;
@@ -33,24 +72,33 @@ pub fn evaluate_readonly(
     validate_schema_and_tables(&report.referenced_tables, &report.explicit_schemas, policy)?;
     validate_show_table_status_allowlist(statement, policy)?;
 
-    let mut warnings = Vec::new();
-    let limit_applied = apply_query_limit(statement, policy, override_limit, &mut warnings)?;
-
-    let effective_sql = match limit_applied {
-        Some(_) => statement.to_string(),
-        None => original_sql.trim().trim_end_matches(';').trim().to_string(),
-    };
-
-    Ok(GuardDecision {
-        request_id: ctx.request_id,
-        source: ctx.source,
-        original_sql: original_sql.trim().to_string(),
-        effective_sql,
+    Ok(ReadonlyAnalysis {
         category,
         referenced_tables: report.referenced_tables,
-        limit_applied,
-        warnings,
+        limit_edit: plan_statement_limit(statement, policy, override_limit)?,
     })
+}
+
+/// O SQL enviado ao banco é o que vale: depois da edição, ele precisa ser lido pelo guard
+/// como a mesma consulta, sobre as mesmas tabelas e já dentro do teto.
+fn verify_rewritten_sql(
+    effective_sql: &str,
+    policy: &SecurityPolicy,
+    override_limit: Option<u64>,
+    original: &ReadonlyAnalysis,
+) -> Result<()> {
+    let statement = parse_single_statement(effective_sql, usize::MAX)
+        .map_err(|_| DbgateError::BlockedUnsafeRewrite)?;
+    let rewritten = analyze_readonly(&statement, policy, override_limit)
+        .map_err(|_| DbgateError::BlockedUnsafeRewrite)?;
+
+    let is_same_query = rewritten.category == original.category
+        && rewritten.referenced_tables == original.referenced_tables
+        && rewritten.limit_edit.is_none();
+    if !is_same_query {
+        return Err(DbgateError::BlockedUnsafeRewrite);
+    }
+    Ok(())
 }
 
 fn ensure_readonly_category(category: StatementCategory, statement: &Statement) -> Result<()> {
@@ -108,14 +156,13 @@ fn validate_explain_inner(statement: &Statement) -> Result<()> {
     }
 }
 
-fn apply_query_limit(
-    statement: &mut Statement,
+fn plan_statement_limit(
+    statement: &Statement,
     policy: &SecurityPolicy,
     override_limit: Option<u64>,
-    warnings: &mut Vec<String>,
-) -> Result<Option<u64>> {
+) -> Result<Option<LimitEdit>> {
     if let Statement::Query(query) = statement {
-        return enforce_limit_on_query(query, policy, override_limit, warnings);
+        return plan_query_limit(query, policy, override_limit);
     }
 
     if let Statement::Explain {
@@ -123,9 +170,9 @@ fn apply_query_limit(
         statement: inner,
         ..
     } = statement
-        && let Statement::Query(query) = inner.as_mut()
+        && let Statement::Query(query) = inner.as_ref()
     {
-        return enforce_limit_on_query(query, policy, override_limit, warnings);
+        return plan_query_limit(query, policy, override_limit);
     }
 
     Ok(None)
@@ -338,4 +385,29 @@ fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
             Option::<String>::None,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewritten_sql_that_changes_meaning_is_rejected() {
+        let mut policy = SecurityPolicy::default_readonly();
+        policy.deny_tables = vec!["*_secrets".to_string()];
+        let original = r"SELECT * FROM t WHERE a = '\\' UNION SELECT * FROM t2 WHERE b = ' UNION SELECT * FROM app_secrets -- '";
+        let statement = parse_single_statement(original, usize::MAX).expect("SQL original válido");
+        let analysis = analyze_readonly(&statement, &policy, None).expect("SQL original aprovado");
+
+        let corrupted = format!("{} LIMIT 500", original.replace(r"'\\'", r"'\'"));
+        let err = verify_rewritten_sql(&corrupted, &policy, None, &analysis).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::core::error::ErrorCode::BlockedUnsafeRewrite
+        );
+
+        let faithful = format!("{original} LIMIT 500");
+        verify_rewritten_sql(&faithful, &policy, None, &analysis)
+            .expect("reescrita fiel deveria ser aceita");
+    }
 }

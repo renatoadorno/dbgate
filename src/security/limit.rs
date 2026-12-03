@@ -1,162 +1,110 @@
-//! Controle inteligente e injeção segura de `LIMIT` sobre o AST de consultas `SELECT`.
+//! Decide o `LIMIT` exigido pela política a partir do AST, sem alterar o AST.
 
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    Expr, GroupByExpr, LimitClause, Query, SelectItem, SetExpr, Value, Visit, Visitor,
+    Expr, GroupByExpr, LimitClause, Query, Select, SelectItem, SetExpr, Value, ValueWithSpan,
+    Visit, Visitor,
 };
 
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::SecurityPolicy;
 use crate::security::inspector::last_object_ident;
+use crate::security::rewrite::LimitEdit;
 
-const AGGREGATE_FUNCTIONS: &[&str] = &[
-    "count",
-    "sum",
-    "avg",
-    "min",
-    "max",
-    "group_concat",
-    "bit_and",
-    "bit_or",
-    "bit_xor",
-    "std",
-    "stddev",
-    "stddev_pop",
-    "stddev_samp",
-    "var_pop",
-    "var_samp",
-    "variance",
-    "json_arrayagg",
-    "json_objectagg",
-];
-
-/// Garante que a consulta respeite o teto de linhas, injetando ou reduzindo `LIMIT` quando permitido.
-pub fn enforce_limit_on_query(
-    query: &mut Query,
+/// Decide se a consulta precisa de `LIMIT` acrescentado ou reduzido para respeitar o teto.
+pub fn plan_query_limit(
+    query: &Query,
     policy: &SecurityPolicy,
     override_limit: Option<u64>,
-    warnings: &mut Vec<String>,
-) -> Result<Option<u64>> {
-    let effective_max = compute_effective_max(policy.max_rows, override_limit)?;
+) -> Result<Option<LimitEdit>> {
+    let max_rows = effective_max_rows(policy.max_rows, override_limit)?;
 
-    if query.limit_clause.is_none() && is_guaranteed_single_row_query(query) {
+    let Some(clause) = &query.limit_clause else {
+        if is_guaranteed_single_row_query(query) {
+            return Ok(None);
+        }
+        ensure_auto_limit(
+            policy,
+            max_rows,
+            format!("consulta `SELECT` sem cláusula `LIMIT` (máximo permitido: {max_rows} linhas)"),
+        )?;
+        return Ok(Some(LimitEdit::Append { limit: max_rows }));
+    };
+
+    let limit_expr = match clause {
+        LimitClause::LimitOffset {
+            limit: Some(expr), ..
+        }
+        | LimitClause::OffsetCommaLimit { limit: expr, .. } => expr,
+        LimitClause::LimitOffset { limit: None, .. } => {
+            return Err(DbgateError::BlockedLimitExceeded {
+                reason: "o MySQL exige `LIMIT` com quantidade literal (`LIMIT ALL` e `OFFSET` sem `LIMIT` não são aceitos)".to_string(),
+                max_rows,
+            });
+        }
+    };
+
+    let Some((requested, literal)) = u64_literal(limit_expr) else {
+        return Err(DbgateError::BlockedLimitExceeded {
+            reason: "a cláusula `LIMIT` deve ser um número inteiro literal não negativo"
+                .to_string(),
+            max_rows,
+        });
+    };
+
+    if requested <= max_rows {
         return Ok(None);
     }
 
-    match &mut query.limit_clause {
-        None => apply_missing_limit(&mut query.limit_clause, policy, effective_max, warnings),
-        Some(LimitClause::LimitOffset { limit, .. }) => {
-            enforce_limit_offset_clause(limit, policy, effective_max, warnings)
-        }
-        Some(LimitClause::OffsetCommaLimit { limit, .. }) => {
-            enforce_existing_limit_expr(limit, policy, effective_max, "LIMIT ..., ", warnings)
-        }
-    }
+    ensure_auto_limit(
+        policy,
+        max_rows,
+        format!("`LIMIT {requested}` excede o máximo permitido de {max_rows} linhas"),
+    )?;
+    Ok(Some(LimitEdit::Replace {
+        literal: literal.span,
+        requested,
+        limit: max_rows,
+    }))
 }
 
-fn compute_effective_max(policy_max: u64, override_limit: Option<u64>) -> Result<u64> {
-    let effective_max = match override_limit {
+fn effective_max_rows(policy_max: u64, override_limit: Option<u64>) -> Result<u64> {
+    let max_rows = match override_limit {
         Some(requested) => requested.min(policy_max),
         None => policy_max,
     };
 
-    if effective_max == 0 {
+    if max_rows == 0 {
         return Err(DbgateError::invalid_input(
             "O limite efetivo de linhas (`max_rows`) deve ser maior que zero.",
             Option::<String>::None,
         ));
     }
 
-    Ok(effective_max)
+    Ok(max_rows)
 }
 
-fn apply_missing_limit(
-    clause_slot: &mut Option<LimitClause>,
-    policy: &SecurityPolicy,
-    effective_max: u64,
-    warnings: &mut Vec<String>,
-) -> Result<Option<u64>> {
-    if !policy.auto_limit {
-        return Err(DbgateError::BlockedLimitExceeded {
-            reason: format!(
-                "consulta `SELECT` sem cláusula `LIMIT` (máximo permitido: {effective_max} linhas)"
-            ),
-            max_rows: effective_max,
-        });
+fn ensure_auto_limit(policy: &SecurityPolicy, max_rows: u64, reason: String) -> Result<()> {
+    if policy.auto_limit {
+        return Ok(());
     }
-
-    *clause_slot = Some(LimitClause::LimitOffset {
-        limit: Some(number_expr(effective_max)),
-        offset: None,
-        limit_by: Vec::new(),
-    });
-    warnings.push(format!(
-        "`LIMIT {effective_max}` aplicado automaticamente pela política de segurança."
-    ));
-    Ok(Some(effective_max))
+    Err(DbgateError::BlockedLimitExceeded { reason, max_rows })
 }
 
-fn enforce_limit_offset_clause(
-    limit: &mut Option<Expr>,
-    policy: &SecurityPolicy,
-    effective_max: u64,
-    warnings: &mut Vec<String>,
-) -> Result<Option<u64>> {
-    let Some(expr) = limit else {
-        if !policy.auto_limit {
-            return Err(DbgateError::BlockedLimitExceeded {
-                reason: format!(
-                    "cláusula `OFFSET` sem `LIMIT` explícito (máximo permitido: {effective_max} linhas)"
-                ),
-                max_rows: effective_max,
-            });
-        }
-        *limit = Some(number_expr(effective_max));
-        warnings.push(format!(
-            "`LIMIT {effective_max}` aplicado automaticamente pela política de segurança."
-        ));
-        return Ok(Some(effective_max));
+fn u64_literal(expr: &Expr) -> Option<(u64, &ValueWithSpan)> {
+    let Expr::Value(literal) = expr else {
+        return None;
     };
-
-    enforce_existing_limit_expr(expr, policy, effective_max, "LIMIT ", warnings)
-}
-
-fn enforce_existing_limit_expr(
-    expr: &mut Expr,
-    policy: &SecurityPolicy,
-    effective_max: u64,
-    label_prefix: &str,
-    warnings: &mut Vec<String>,
-) -> Result<Option<u64>> {
-    let Some(current) = extract_u64_literal(expr) else {
-        return Err(DbgateError::BlockedLimitExceeded {
-            reason: "a cláusula `LIMIT` deve ser um número inteiro literal não negativo"
-                .to_string(),
-            max_rows: effective_max,
-        });
+    let Value::Number(digits, _) = &literal.value else {
+        return None;
     };
-
-    if current <= effective_max {
-        return Ok(None);
-    }
-
-    if !policy.auto_limit {
-        return Err(DbgateError::BlockedLimitExceeded {
-            reason: format!(
-                "`{label_prefix}{current}` excede o máximo permitido de {effective_max} linhas"
-            ),
-            max_rows: effective_max,
-        });
-    }
-
-    *expr = number_expr(effective_max);
-    warnings.push(format!(
-        "`{label_prefix}{current}` reduzido automaticamente para {effective_max} pela política da conexão."
-    ));
-    Ok(Some(effective_max))
+    let value = digits.parse::<u64>().ok()?;
+    Some((value, literal))
 }
 
+/// Consulta sem `GROUP BY` com agregação na projeção sempre devolve no máximo uma linha
+/// (agrupamento implícito do MySQL), desde que não haja função de janela.
 fn is_guaranteed_single_row_query(query: &Query) -> bool {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return false;
@@ -166,111 +114,103 @@ fn is_guaranteed_single_row_query(query: &Query) -> bool {
         return true;
     }
 
-    let has_group_by = match &select.group_by {
-        GroupByExpr::All(_) => true,
-        GroupByExpr::Expressions(exprs, _) => !exprs.is_empty(),
-    };
-    if has_group_by || select.projection.is_empty() {
+    if has_group_by(select) {
         return false;
     }
 
-    let mut has_aggregate = false;
-    for item in &select.projection {
-        let Some(expr) = projection_expr(item) else {
-            return false;
-        };
-        if expr_contains_window_function(expr) {
-            return false;
-        }
-        if expr_contains_aggregate(expr) {
-            has_aggregate = true;
-        } else if !expr_is_constant(expr) {
-            return false;
-        }
-    }
-
-    has_aggregate
+    let shape = inspect_projection(select);
+    shape.has_top_level_aggregate && !shape.has_window_function
 }
 
-fn projection_expr(item: &SelectItem) -> Option<&Expr> {
-    match item {
-        SelectItem::UnnamedExpr(expr)
-        | SelectItem::ExprWithAlias { expr, .. }
-        | SelectItem::ExprWithAliases { expr, .. } => Some(expr),
-        SelectItem::QualifiedWildcard(_, _) | SelectItem::Wildcard(_) => None,
+fn has_group_by(select: &Select) -> bool {
+    match &select.group_by {
+        GroupByExpr::All(_) => true,
+        GroupByExpr::Expressions(exprs, _) => !exprs.is_empty(),
     }
 }
 
-struct WindowFunctionFinder;
+#[derive(Default)]
+struct ProjectionShape {
+    subquery_depth: usize,
+    has_top_level_aggregate: bool,
+    has_window_function: bool,
+}
 
-impl Visitor for WindowFunctionFinder {
+impl Visitor for ProjectionShape {
     type Break = ();
 
+    fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        self.subquery_depth += 1;
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        self.subquery_depth -= 1;
+        ControlFlow::Continue(())
+    }
+
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-        if let Expr::Function(func) = expr
-            && func.over.is_some()
-        {
+        let Expr::Function(func) = expr else {
+            return ControlFlow::Continue(());
+        };
+
+        if func.over.is_some() {
+            self.has_window_function = true;
             return ControlFlow::Break(());
+        }
+
+        if self.subquery_depth == 0
+            && let Some(name) = last_object_ident(&func.name)
+            && is_aggregate_function(&name.to_ascii_lowercase())
+        {
+            self.has_top_level_aggregate = true;
         }
         ControlFlow::Continue(())
     }
 }
 
-fn expr_contains_window_function(expr: &Expr) -> bool {
-    let mut finder = WindowFunctionFinder;
-    match expr.visit(&mut finder) {
-        ControlFlow::Break(()) => true,
-        ControlFlow::Continue(()) => false,
-    }
-}
-
-fn expr_contains_aggregate(expr: &Expr) -> bool {
-    match expr {
-        Expr::Function(func) => {
-            if func.over.is_some() {
-                return false;
-            }
-            let Some(name) = last_object_ident(&func.name) else {
-                return false;
-            };
-            is_aggregate_function(&name.to_ascii_lowercase())
+fn inspect_projection(select: &Select) -> ProjectionShape {
+    let mut shape = ProjectionShape::default();
+    for item in &select.projection {
+        let expr = match item {
+            SelectItem::UnnamedExpr(expr)
+            | SelectItem::ExprWithAlias { expr, .. }
+            | SelectItem::ExprWithAliases { expr, .. } => expr,
+            SelectItem::QualifiedWildcard(_, _) | SelectItem::Wildcard(_) => continue,
+        };
+        if let ControlFlow::Break(()) = expr.visit(&mut shape) {
+            return shape;
         }
-        Expr::Nested(inner)
-        | Expr::UnaryOp { expr: inner, .. }
-        | Expr::Cast { expr: inner, .. } => expr_contains_aggregate(inner),
-        Expr::BinaryOp { left, right, .. } => {
-            expr_contains_aggregate(left) || expr_contains_aggregate(right)
-        }
-        _ => false,
     }
+    shape
 }
 
 fn is_aggregate_function(name_lower: &str) -> bool {
-    for agg in AGGREGATE_FUNCTIONS {
-        if *agg == name_lower {
+    const AGGREGATE_FUNCTIONS: &[&str] = &[
+        "count",
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "group_concat",
+        "bit_and",
+        "bit_or",
+        "bit_xor",
+        "std",
+        "stddev",
+        "stddev_pop",
+        "stddev_samp",
+        "var_pop",
+        "var_samp",
+        "variance",
+        "json_arrayagg",
+        "json_objectagg",
+    ];
+
+    for aggregate in AGGREGATE_FUNCTIONS {
+        if *aggregate == name_lower {
             return true;
         }
     }
     false
-}
-
-fn expr_is_constant(expr: &Expr) -> bool {
-    if let Expr::Value(_) = expr {
-        return true;
-    }
-    false
-}
-
-fn extract_u64_literal(expr: &Expr) -> Option<u64> {
-    let Expr::Value(val_with_span) = expr else {
-        return None;
-    };
-    let Value::Number(num_str, _) = &val_with_span.value else {
-        return None;
-    };
-    num_str.parse::<u64>().ok()
-}
-
-fn number_expr(value: u64) -> Expr {
-    Expr::Value(Value::Number(value.to_string(), false).with_empty_span())
 }

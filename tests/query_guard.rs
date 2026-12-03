@@ -437,6 +437,103 @@ fn enforces_and_injects_limit_including_window_functions() {
     assert!(ok_exact.is_ok());
 }
 
+fn assert_rewrite_is_stable(sql: &str, policy: &SecurityPolicy, expected_effective: &str) {
+    let ctx = ExecutionContext::mcp();
+    let decision = QueryGuard::validate_readonly(sql, policy, &ctx, None)
+        .unwrap_or_else(|err| panic!("`{sql}` deveria passar, mas falhou com {:?}", err.code()));
+    assert_eq!(
+        decision.effective_sql, expected_effective,
+        "SQL efetivo de `{sql}`"
+    );
+
+    let revalidated = QueryGuard::validate_readonly(&decision.effective_sql, policy, &ctx, None)
+        .unwrap_or_else(|err| {
+            panic!(
+                "SQL efetivo `{}` deveria passar no guard, mas falhou com {:?}",
+                decision.effective_sql,
+                err.code()
+            )
+        });
+    assert_eq!(
+        revalidated.limit_applied, None,
+        "SQL efetivo `{}` não deveria precisar de nova reescrita",
+        decision.effective_sql
+    );
+    assert_eq!(
+        revalidated.referenced_tables, decision.referenced_tables,
+        "SQL efetivo `{}` deveria referenciar as mesmas tabelas",
+        decision.effective_sql
+    );
+}
+
+#[test]
+fn limit_rewrite_preserves_original_text_byte_for_byte() {
+    let mut policy = default_policy();
+    policy.max_rows = 200;
+    policy.deny_tables = vec!["*_secrets".to_string()];
+
+    let smuggling = r"SELECT * FROM t WHERE a = '\\' UNION SELECT * FROM t2 WHERE b = ' UNION SELECT * FROM app_secrets -- '";
+    assert_rewrite_is_stable(smuggling, &policy, &format!("{smuggling} LIMIT 200"));
+
+    let windows_path = r"SELECT id FROM files WHERE path LIKE 'C:\\temp\\%'";
+    assert_rewrite_is_stable(windows_path, &policy, &format!("{windows_path} LIMIT 200"));
+
+    assert_rewrite_is_stable(
+        "SELECT id FROM orders -- comentário final",
+        &policy,
+        "SELECT id FROM orders LIMIT 200",
+    );
+    assert_rewrite_is_stable(
+        "SELECT id FROM orders; -- fim",
+        &policy,
+        "SELECT id FROM orders LIMIT 200",
+    );
+    assert_rewrite_is_stable(
+        "SELECT id FROM orders # comentário estilo MySQL",
+        &policy,
+        "SELECT id FROM orders LIMIT 200",
+    );
+    assert_rewrite_is_stable(
+        r"SELECT id FROM t WHERE note = '\\' LIMIT 5000",
+        &policy,
+        r"SELECT id FROM t WHERE note = '\\' LIMIT 200",
+    );
+    assert_rewrite_is_stable(
+        "SELECT 'ação' AS rótulo, id\nFROM orders\nLIMIT 10, 5000 -- fim",
+        &policy,
+        "SELECT 'ação' AS rótulo, id\nFROM orders\nLIMIT 10, 200",
+    );
+    assert_rewrite_is_stable(
+        "EXPLAIN ANALYZE SELECT id FROM orders",
+        &policy,
+        "EXPLAIN ANALYZE SELECT id FROM orders LIMIT 200",
+    );
+}
+
+#[test]
+fn rejects_limit_forms_mysql_does_not_accept() {
+    let policy = default_policy();
+    let ctx = ExecutionContext::mcp();
+
+    let err = QueryGuard::validate_readonly("SELECT id FROM orders LIMIT ALL", &policy, &ctx, None)
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::SqlSyntaxError);
+
+    for sql in [
+        "SELECT id FROM orders OFFSET 10",
+        "SELECT id FROM orders LIMIT ?",
+        "SELECT id FROM orders LIMIT @x",
+        "SELECT id FROM orders LIMIT -1",
+    ] {
+        let err = QueryGuard::validate_readonly(sql, &policy, &ctx, None).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::BlockedLimitExceeded,
+            "esperado BlockedLimitExceeded para `{sql}`"
+        );
+    }
+}
+
 #[test]
 fn respects_effective_profile_per_execution_source() {
     let mut policy = default_policy();

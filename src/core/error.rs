@@ -57,6 +57,8 @@ pub enum ErrorCode {
     BlockedTableAccess,
     /// Ausência ou excesso de cláusula `LIMIT` em modo estrito.
     BlockedLimitExceeded,
+    /// O `LIMIT` da política não pôde ser aplicado sem alterar o significado do SQL.
+    BlockedUnsafeRewrite,
     /// Operação interativa cancelada pelo usuário.
     InteractiveCancelled,
 }
@@ -269,6 +271,12 @@ pub enum DbgateError {
         max_rows: u64,
     },
 
+    /// Reescrita de `LIMIT` recusada porque o SQL final não seria lido como a consulta validada.
+    #[error(
+        "Consulta bloqueada: não foi possível aplicar o `LIMIT` da política sem alterar o significado do SQL."
+    )]
+    BlockedUnsafeRewrite,
+
     /// Cancelamento interativo via Ctrl+C ou Esc.
     #[error("Operação cancelada pelo usuário.")]
     InteractiveCancelled,
@@ -314,6 +322,7 @@ impl DbgateError {
             Self::BlockedSensitiveSchema { .. } => ErrorCode::BlockedSensitiveSchema,
             Self::BlockedTableAccess { .. } => ErrorCode::BlockedTableAccess,
             Self::BlockedLimitExceeded { .. } => ErrorCode::BlockedLimitExceeded,
+            Self::BlockedUnsafeRewrite => ErrorCode::BlockedUnsafeRewrite,
             Self::InteractiveCancelled => ErrorCode::InteractiveCancelled,
         }
     }
@@ -361,6 +370,7 @@ impl DbgateError {
             | Self::BlockedDangerousFunction { .. }
             | Self::BlockedSensitiveSchema { .. }
             | Self::BlockedTableAccess { .. }
+            | Self::BlockedUnsafeRewrite
             | Self::InteractiveCancelled => None,
         }
     }
@@ -424,6 +434,7 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedSensitiveSchema
         | ErrorCode::BlockedTableAccess
         | ErrorCode::BlockedLimitExceeded
+        | ErrorCode::BlockedUnsafeRewrite
         | ErrorCode::InteractiveCancelled => None,
     }
 }
@@ -459,6 +470,9 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         ),
         ErrorCode::BlockedTableAccess => Some(
             "Verifique tabelas permitidas e bloqueadas da conexão com `dbgate conn show <apelido>`.",
+        ),
+        ErrorCode::BlockedUnsafeRewrite => Some(
+            "Escreva a cláusula `LIMIT` explicitamente na consulta, dentro do teto `max_rows` da conexão.",
         ),
         ErrorCode::InvalidInput
         | ErrorCode::InvalidAlias

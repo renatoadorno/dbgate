@@ -2,8 +2,9 @@
 
 mod inspector;
 mod limit;
-pub mod parser;
-pub mod rules;
+mod parser;
+mod rewrite;
+mod rules;
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -103,8 +104,9 @@ impl QueryGuard {
         let profile = policy.effective_profile(ctx.source);
         ensure_supported_v1_profile(profile)?;
 
-        let mut statement = parser::parse_single_statement(sql, policy.max_query_bytes)?;
-        rules::evaluate_readonly(sql, &mut statement, policy, ctx, override_limit)
+        let sql = sql.trim();
+        let statement = parser::parse_single_statement(sql, policy.max_query_bytes)?;
+        rules::evaluate_readonly(sql, &statement, policy, ctx, override_limit)
     }
 }
 
