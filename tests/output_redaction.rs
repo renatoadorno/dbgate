@@ -1,6 +1,6 @@
 use dbgate::core::error::ErrorCode;
 use dbgate::core::model::{
-    CellValue, ColumnMeta, OutputPolicy, RedactionAction, RedactionRule, ValuePattern,
+    BytePreview, CellValue, ColumnMeta, OutputPolicy, RedactionAction, RedactionRule, ValuePattern,
 };
 use dbgate::output::redaction::{RedactedColumn, RedactionReason, Redactor, SessionHasher};
 
@@ -114,7 +114,7 @@ fn value_patterns_catch_secrets_in_unprotected_columns() {
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEow==\n-----END RSA PRIVATE KEY-----",
         )],
         vec![text("cartão 4111 1111 1111 1111 aprovado")],
-        vec![CellValue::Json(serde_json::json!({ "token": JWT }))],
+        vec![CellValue::Json(serde_json::json!({ "auth": JWT }))],
         vec![text("pedido 4111 1111 1111 1112")],
         vec![text(
             "-----BEGIN PUBLIC KEY-----\nMIIBIj==\n-----END PUBLIC KEY-----",
@@ -132,7 +132,7 @@ fn value_patterns_catch_secrets_in_unprotected_columns() {
         text("Authorization: Bearer [REDACTED]"),
         text("[REDACTED]"),
         text("cartão ***1111 aprovado"),
-        CellValue::Json(serde_json::json!({ "token": "[REDACTED]" })),
+        CellValue::Json(serde_json::json!({ "auth": "[REDACTED]" })),
         text("pedido 4111 1111 1111 1112"),
         text("-----BEGIN PUBLIC KEY-----\nMIIBIj==\n-----END PUBLIC KEY-----"),
         text("eyJ solto não é token"),
@@ -234,4 +234,120 @@ fn value_rules_can_be_disabled_per_connection() {
 
     assert_eq!(outcome.rows[0][0], text(JWT));
     assert!(outcome.redacted_columns.is_empty());
+}
+
+#[test]
+fn value_patterns_reach_floats_and_binary_previews() {
+    let hasher = SessionHasher::new();
+    let policy = OutputPolicy::default();
+    let redactor = Redactor::new(&policy, &hasher).expect("regras válidas");
+    let rows = vec![
+        vec![CellValue::Float(4_111_111_111_111_111.0)],
+        vec![CellValue::Bytes(BytePreview::from_slice(
+            b"4111111111111111",
+        ))],
+        vec![CellValue::Bytes(BytePreview::from_slice(&[0x00, 0xff]))],
+    ];
+
+    let outcome = redactor.apply(&[column("note", None)], rows);
+
+    assert_eq!(outcome.rows[0][0], text("***1111"));
+    assert_eq!(outcome.rows[1][0], text("***1111"));
+    assert_eq!(
+        outcome.rows[2][0],
+        CellValue::Bytes(BytePreview::from_slice(&[0x00, 0xff]))
+    );
+}
+
+#[test]
+fn json_keys_follow_column_rules_and_value_patterns() {
+    let hasher = SessionHasher::new();
+    let policy = OutputPolicy::default();
+    let redactor = Redactor::new(&policy, &hasher).expect("regras válidas");
+    let document = serde_json::json!({
+        "user": "ana",
+        "Password": "hunter2",
+        "nested": { "api_key": 123, "vazio": null },
+        "list": [{ "token": "t" }],
+        JWT: 1,
+    });
+
+    let outcome = redactor.apply(
+        &[column("settings", None)],
+        vec![vec![CellValue::Json(document)]],
+    );
+
+    assert_eq!(
+        outcome.rows[0][0],
+        CellValue::Json(serde_json::json!({
+            "user": "ana",
+            "Password": "[REDACTED]",
+            "nested": { "api_key": "[REDACTED]", "vazio": null },
+            "list": [{ "token": "[REDACTED]" }],
+            "[REDACTED]": 1,
+        }))
+    );
+    assert_eq!(
+        outcome.redacted_columns,
+        [
+            redacted(
+                "settings",
+                RedactionAction::Redact,
+                RedactionReason::JsonKey
+            ),
+            redacted("settings", RedactionAction::Redact, RedactionReason::Jwt),
+        ]
+    );
+}
+
+#[test]
+fn any_pem_private_key_label_is_redacted() {
+    let hasher = SessionHasher::new();
+    let policy = OutputPolicy::default();
+    let redactor = Redactor::new(&policy, &hasher).expect("regras válidas");
+    let pgp =
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF==\n-----END PGP PRIVATE KEY BLOCK-----";
+
+    let outcome = redactor.apply(&[column("note", None)], vec![vec![text(pgp)]]);
+
+    assert_eq!(outcome.rows[0][0], text("[REDACTED]"));
+}
+
+#[test]
+fn mask_shows_domain_only_for_email_like_values() {
+    let hasher = SessionHasher::new();
+    let policy = policy_with(&[("doc", RedactionAction::Mask)]);
+    let redactor = Redactor::new(&policy, &hasher).expect("regras válidas");
+    let rows = vec![
+        vec![text("ab@segredo123")],
+        vec![text("ana@empresa.com.br")],
+        vec![CellValue::Bytes(BytePreview::from_slice(
+            b"segredo-binario-longo",
+        ))],
+    ];
+
+    let outcome = redactor.apply(&[column("doc", None)], rows);
+
+    assert_eq!(outcome.rows[0][0], text("***o123"));
+    assert_eq!(outcome.rows[1][0], text("***@empresa.com.br"));
+    assert_eq!(
+        outcome.rows[2][0],
+        text("***"),
+        "binário mascarado não mostra bytes"
+    );
+}
+
+#[test]
+fn hashed_binaries_with_same_prefix_and_other_size_differ() {
+    let hasher = SessionHasher::new();
+    let policy = policy_with(&[("doc", RedactionAction::Hash)]);
+    let redactor = Redactor::new(&policy, &hasher).expect("regras válidas");
+    let rows = vec![
+        vec![CellValue::Bytes(BytePreview::from_slice(&[7; 20]))],
+        vec![CellValue::Bytes(BytePreview::from_slice(&[7; 30]))],
+    ];
+
+    let outcome = redactor.apply(&[column("doc", None)], rows);
+
+    assert_ne!(outcome.rows[0][0], outcome.rows[1][0]);
 }

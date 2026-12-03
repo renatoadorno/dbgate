@@ -333,6 +333,7 @@ fn redaction_label(redacted: &RedactedColumn) -> String {
     };
     let reason = match redacted.reason {
         RedactionReason::ColumnName => None,
+        RedactionReason::JsonKey => Some("json_key"),
         RedactionReason::Jwt => Some("jwt"),
         RedactionReason::PemPrivateKey => Some("pem_private_key"),
         RedactionReason::CardNumber => Some("card_number"),

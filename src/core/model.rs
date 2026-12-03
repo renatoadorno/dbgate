@@ -540,6 +540,8 @@ pub struct BytePreview {
     pub byte_len: usize,
     /// Prévia hexadecimal limitada para inspeção segura.
     pub preview_hex: String,
+    #[serde(skip)]
+    head: Vec<u8>,
 }
 
 impl BytePreview {
@@ -561,12 +563,22 @@ impl BytePreview {
             kind: "blob",
             byte_len: bytes.len(),
             preview_hex,
+            head: bytes
+                .iter()
+                .take(Self::MAX_PREVIEW_BYTES)
+                .copied()
+                .collect(),
         }
     }
 
     /// Indica se a prévia contém o valor inteiro.
     pub fn is_complete(&self) -> bool {
         self.byte_len <= Self::MAX_PREVIEW_BYTES
+    }
+
+    /// Bytes exibidos na prévia, para procurar texto sensível dentro do binário.
+    pub fn head(&self) -> &[u8] {
+        &self.head
     }
 }
 

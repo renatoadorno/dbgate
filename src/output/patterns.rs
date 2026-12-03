@@ -54,7 +54,8 @@ fn is_jwt_shape(token: &str, json_object_prefix: &str) -> bool {
     header.starts_with(json_object_prefix) && payload.starts_with(json_object_prefix)
 }
 
-/// Só chaves privadas: certificados e chaves públicas em PEM não são segredo.
+/// Só chaves privadas (inclusive `PGP PRIVATE KEY BLOCK`): certificados e chaves públicas
+/// em PEM não são segredo.
 fn find_pem_private_keys(text: &str) -> Vec<Range<usize>> {
     const BEGIN: &str = "-----BEGIN ";
     const DASHES: &str = "-----";
@@ -70,7 +71,7 @@ fn find_pem_private_keys(text: &str) -> Vec<Range<usize>> {
         };
         let label = &text[label_start..label_start + label_len];
         let header_end = label_start + label_len + DASHES.len();
-        if !label.ends_with(PRIVATE_KEY_LABEL) {
+        if !label.contains(PRIVATE_KEY_LABEL) {
             search_from = header_end;
             continue;
         }

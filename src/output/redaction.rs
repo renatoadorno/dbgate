@@ -1,4 +1,9 @@
 //! Redação, máscara e hash de dados sensíveis antes de qualquer serialização ou cache.
+//!
+//! As regras olham o nome da coluna (e o nome original por trás de um alias direto) e o
+//! conteúdo das células. Protegem contra exposição acidental; um SQL que embrulha a coluna
+//! numa expressão (`CONCAT(password, '')`) chega sem nome de origem e só cai nos padrões
+//! de valor.
 
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
@@ -9,9 +14,13 @@ use serde_json::{Map, Value};
 
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{
-    CellValue, ColumnMeta, OutputPolicy, RedactionAction, ValuePattern, ValueRedactionRule,
+    BytePreview, CellValue, ColumnMeta, OutputPolicy, RedactionAction, ValuePattern,
+    ValueRedactionRule,
 };
 use crate::output::patterns::find_spans;
+
+const REDACTED: &str = "[REDACTED]";
+const MASK: &str = "***";
 
 /// Chave de hash sorteada por sessão: o mesmo valor gera o mesmo hash só dentro dela,
 /// então o agente cruza registros sem conseguir testar candidatos offline.
@@ -39,6 +48,8 @@ impl SessionHasher {
 pub enum RedactionReason {
     /// O nome (ou nome original) da coluna casou com uma regra.
     ColumnName,
+    /// Uma chave de documento JSON casou com uma regra de coluna.
+    JsonKey,
     /// Um token JWT apareceu no conteúdo.
     Jwt,
     /// Uma chave privada PEM apareceu no conteúdo.
@@ -83,8 +94,8 @@ struct ColumnRule {
 }
 
 #[derive(Clone, Copy)]
-struct ValueHit {
-    pattern: ValuePattern,
+struct Hit {
+    reason: RedactionReason,
     action: RedactionAction,
 }
 
@@ -164,26 +175,31 @@ impl<'a> Redactor<'a> {
     fn column_actions(&self, columns: &[ColumnMeta]) -> Vec<Option<RedactionAction>> {
         let mut actions = Vec::with_capacity(columns.len());
         for column in columns {
-            let mut found = None;
-            for rule in &self.column_rules {
-                let origin_matches = match &column.origin {
-                    Some(origin) => rule.matcher.is_match(origin),
-                    None => false,
-                };
-                if rule.matcher.is_match(&column.name) || origin_matches {
-                    found = Some(rule.action);
-                    break;
-                }
-            }
-            actions.push(found);
+            let by_name = self.column_rule_for(&column.name);
+            let by_origin = match &column.origin {
+                Some(origin) => self.column_rule_for(origin),
+                None => None,
+            };
+            actions.push(by_name.or(by_origin));
         }
         actions
+    }
+
+    fn column_rule_for(&self, name: &str) -> Option<RedactionAction> {
+        for rule in &self.column_rules {
+            if rule.matcher.is_match(name) {
+                return Some(rule.action);
+            }
+        }
+        None
     }
 
     fn redact_whole(&self, cell: CellValue, action: RedactionAction) -> CellValue {
         let text = match &cell {
             CellValue::Null => return cell,
-            CellValue::Bytes(preview) => preview.preview_hex.clone(),
+            CellValue::Bytes(preview) => {
+                return CellValue::String(self.redact_bytes(preview, action));
+            }
             CellValue::Bool(_)
             | CellValue::Int(_)
             | CellValue::Uint(_)
@@ -195,7 +211,19 @@ impl<'a> Redactor<'a> {
         CellValue::String(self.transform(&text, action))
     }
 
-    fn redact_values(&self, cell: CellValue) -> (CellValue, Vec<ValueHit>) {
+    /// A prévia guarda só o começo: o hash leva o tamanho para blobs de mesmo começo não
+    /// colidirem, e a máscara não mostra byte nenhum.
+    fn redact_bytes(&self, preview: &BytePreview, action: RedactionAction) -> String {
+        match action {
+            RedactionAction::Redact => REDACTED.to_string(),
+            RedactionAction::Mask => MASK.to_string(),
+            RedactionAction::Hash => self
+                .hasher
+                .digest(&format!("{}:{}", preview.byte_len, preview.preview_hex)),
+        }
+    }
+
+    fn redact_values(&self, cell: CellValue) -> (CellValue, Vec<Hit>) {
         match cell {
             CellValue::String(text) => {
                 let (text, hits) = self.redact_text(&text);
@@ -205,7 +233,10 @@ impl<'a> Redactor<'a> {
                 let (value, hits) = self.redact_json(value);
                 (CellValue::Json(value), hits)
             }
-            CellValue::Int(_) | CellValue::Uint(_) | CellValue::Decimal(_) => {
+            CellValue::Int(_)
+            | CellValue::Uint(_)
+            | CellValue::Float(_)
+            | CellValue::Decimal(_) => {
                 let (text, hits) = self.redact_text(&cell.to_string());
                 if hits.is_empty() {
                     (cell, hits)
@@ -213,13 +244,19 @@ impl<'a> Redactor<'a> {
                     (CellValue::String(text), hits)
                 }
             }
-            CellValue::Null | CellValue::Bool(_) | CellValue::Float(_) | CellValue::Bytes(_) => {
-                (cell, Vec::new())
+            CellValue::Bytes(preview) => {
+                let (text, hits) = self.redact_text(&String::from_utf8_lossy(preview.head()));
+                if hits.is_empty() {
+                    (CellValue::Bytes(preview), hits)
+                } else {
+                    (CellValue::String(text), hits)
+                }
             }
+            CellValue::Null | CellValue::Bool(_) => (cell, Vec::new()),
         }
     }
 
-    fn redact_text(&self, text: &str) -> (String, Vec<ValueHit>) {
+    fn redact_text(&self, text: &str) -> (String, Vec<Hit>) {
         let mut current = text.to_string();
         let mut hits = Vec::new();
         for rule in self.value_rules {
@@ -228,16 +265,16 @@ impl<'a> Redactor<'a> {
                 continue;
             }
             current = self.replace_spans(&current, &spans, rule.action);
-            hits.push(ValueHit {
-                pattern: rule.pattern,
+            hits.push(Hit {
+                reason: RedactionReason::from(rule.pattern),
                 action: rule.action,
             });
         }
         (current, hits)
     }
 
-    /// Age só nas folhas do JSON para o documento continuar válido.
-    fn redact_json(&self, value: Value) -> (Value, Vec<ValueHit>) {
+    /// Age só nas folhas e nas chaves do JSON para o documento continuar válido.
+    fn redact_json(&self, value: Value) -> (Value, Vec<Hit>) {
         match value {
             Value::String(text) => {
                 let (text, hits) = self.redact_text(&text);
@@ -261,18 +298,47 @@ impl<'a> Redactor<'a> {
                 }
                 (Value::Array(redacted), hits)
             }
-            Value::Object(entries) => {
-                let mut redacted = Map::with_capacity(entries.len());
-                let mut hits = Vec::new();
-                for (key, item) in entries {
-                    let (item, item_hits) = self.redact_json(item);
-                    redacted.insert(key, item);
-                    hits.extend(item_hits);
-                }
-                (Value::Object(redacted), hits)
-            }
+            Value::Object(entries) => self.redact_json_object(entries),
             Value::Null | Value::Bool(_) => (value, Vec::new()),
         }
+    }
+
+    /// `{"password": ...}` dentro de uma coluna de configuração recebe a regra de coluna,
+    /// e a própria chave passa pelos padrões de valor (`JSON_OBJECTAGG(token, 1)`).
+    fn redact_json_object(&self, entries: Map<String, Value>) -> (Value, Vec<Hit>) {
+        let mut redacted = Map::with_capacity(entries.len());
+        let mut hits = Vec::new();
+        for (key, item) in entries {
+            let item = match self.column_rule_for(&key) {
+                Some(action) => {
+                    hits.push(Hit {
+                        reason: RedactionReason::JsonKey,
+                        action,
+                    });
+                    self.redact_json_whole(item, action)
+                }
+                None => {
+                    let (item, item_hits) = self.redact_json(item);
+                    hits.extend(item_hits);
+                    item
+                }
+            };
+            let (key, key_hits) = self.redact_text(&key);
+            hits.extend(key_hits);
+            redacted.insert(key, item);
+        }
+        (Value::Object(redacted), hits)
+    }
+
+    fn redact_json_whole(&self, value: Value, action: RedactionAction) -> Value {
+        let text = match &value {
+            Value::Null => return value,
+            Value::String(text) => text.clone(),
+            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
+                value.to_string()
+            }
+        };
+        Value::String(self.transform(&text, action))
     }
 
     fn replace_spans(&self, text: &str, spans: &[Range<usize>], action: RedactionAction) -> String {
@@ -289,7 +355,7 @@ impl<'a> Redactor<'a> {
 
     fn transform(&self, text: &str, action: RedactionAction) -> String {
         match action {
-            RedactionAction::Redact => "[REDACTED]".to_string(),
+            RedactionAction::Redact => REDACTED.to_string(),
             RedactionAction::Mask => mask(text),
             RedactionAction::Hash => self.hasher.digest(text),
         }
@@ -300,7 +366,7 @@ fn record_hits(
     redacted_columns: &mut Vec<RedactedColumn>,
     columns: &[ColumnMeta],
     idx: usize,
-    hits: &[ValueHit],
+    hits: &[Hit],
 ) {
     let Some(column) = columns.get(idx) else {
         return;
@@ -309,7 +375,7 @@ fn record_hits(
         let entry = RedactedColumn {
             column: column.name.clone(),
             action: hit.action,
-            reason: RedactionReason::from(hit.pattern),
+            reason: hit.reason,
         };
         if !redacted_columns.contains(&entry) {
             redacted_columns.push(entry);
@@ -319,14 +385,10 @@ fn record_hits(
 
 /// Mostra só o domínio do e-mail ou os últimos caracteres; valor curto some inteiro.
 fn mask(text: &str) -> String {
-    const MASK: &str = "***";
     const VISIBLE_TAIL: usize = 4;
     const MIN_CHARS_FOR_TAIL: usize = 8;
 
-    if let Some((local, domain)) = text.rsplit_once('@')
-        && !local.is_empty()
-        && !domain.is_empty()
-    {
+    if let Some(domain) = email_domain(text) {
         return format!("{MASK}@{domain}");
     }
 
@@ -339,4 +401,17 @@ fn mask(text: &str) -> String {
         masked.push(*ch);
     }
     masked
+}
+
+/// Só valor com cara de e-mail mostra o domínio: `ab@segredo123` exporia o segredo.
+fn email_domain(text: &str) -> Option<&str> {
+    let (local, domain) = text.rsplit_once('@')?;
+    if local.is_empty() || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let (name, tld) = domain.rsplit_once('.')?;
+    if name.is_empty() || tld.is_empty() {
+        return None;
+    }
+    Some(domain)
 }
