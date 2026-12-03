@@ -4,6 +4,7 @@
 //! só conhecem o [`SafeResult`], já protegido e com células encurtadas.
 
 mod budget;
+pub mod format;
 mod patterns;
 pub mod redaction;
 pub mod spill;
