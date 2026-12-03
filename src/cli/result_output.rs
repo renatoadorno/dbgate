@@ -1,14 +1,48 @@
-//! Escolha de formato e impressão do envelope de resultado na CLI.
+//! Execução de uma operação do [`Gateway`], escolha de formato e impressão do envelope.
 
 use std::io::{self, IsTerminal};
 
 use owo_colors::OwoColorize;
 
+use crate::core::context::ExecutionContext;
 use crate::core::error::Result;
-use crate::core::model::{OutputFormat, OutputMode};
+use crate::core::model::{ConnectionAlias, OutputFormat, OutputMode};
+use crate::modules::{Gateway, ToolRequest};
 use crate::output::ResultEnvelope;
 use crate::output::format::{ColorChoice, render};
 use crate::output::spill::ResultCache;
+use crate::secrets::SecretStore;
+
+/// Executa a operação na conexão pedida e imprime o envelope no formato resolvido.
+pub(crate) async fn run_tool<S: SecretStore>(
+    gateway: &Gateway<S>,
+    ctx: &ExecutionContext,
+    connection: Option<String>,
+    request: ToolRequest,
+    format: Option<OutputFormat>,
+    mode: OutputMode,
+) -> Result<()> {
+    let alias = parse_alias(connection)?;
+    sweep_cache(gateway.cache());
+    let delivered = gateway.run(ctx, alias.as_ref(), &request).await;
+    gateway.close().await;
+    let delivered = delivered?;
+
+    print_envelope(
+        &delivered.envelope,
+        resolve_format(format, mode, delivered.default_format),
+    )?;
+    sweep_cache(gateway.cache());
+    Ok(())
+}
+
+/// Converte o `-c <apelido>` opcional no tipo validado.
+pub(crate) fn parse_alias(connection: Option<String>) -> Result<Option<ConnectionAlias>> {
+    match connection {
+        Some(value) => Ok(Some(ConnectionAlias::parse(value)?)),
+        None => Ok(None),
+    }
+}
 
 /// `--format` vence; `--json` pede JSON; no terminal vai tabela; em pipe, o padrão da conexão.
 pub(crate) fn resolve_format(

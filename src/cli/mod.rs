@@ -11,6 +11,8 @@ use clap::{Parser, Subcommand};
 use crate::core::context::ExecutionContext;
 use crate::core::error::Result;
 use crate::core::model::OutputMode;
+use crate::modules::Gateway;
+use crate::output::spill::ResultCache;
 use crate::secrets::ConnectionRepository;
 use crate::secrets::keyring_store::KeyringSecretStore;
 
@@ -64,10 +66,10 @@ pub async fn run() -> CliOutcome {
             let repo = ConnectionRepository::new(KeyringSecretStore::new());
             conn::execute(args, &repo, output_mode).await
         }
-        Command::Query(args) => {
-            let repo = ConnectionRepository::new(KeyringSecretStore::new());
-            query::execute(args, &repo, &ctx, output_mode).await
-        }
+        Command::Query(args) => match keyring_gateway() {
+            Ok(gateway) => query::execute(args, &gateway, &ctx, output_mode).await,
+            Err(err) => Err(err),
+        },
         Command::Results(args) => results::execute(args, output_mode),
     };
 
@@ -75,4 +77,9 @@ pub async fn run() -> CliOutcome {
         output_mode,
         result,
     }
+}
+
+fn keyring_gateway() -> Result<Gateway<KeyringSecretStore>> {
+    let repo = ConnectionRepository::new(KeyringSecretStore::new());
+    Ok(Gateway::new(repo, ResultCache::open_default()?))
 }

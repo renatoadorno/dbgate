@@ -4,14 +4,11 @@ use clap::Args;
 use owo_colors::OwoColorize;
 
 use crate::cli::json::print_json;
-use crate::cli::result_output::{print_envelope, resolve_format, sweep_cache};
+use crate::cli::result_output::{parse_alias, run_tool};
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{ConnectionAlias, OutputFormat, OutputMode, SecurityPolicy};
-use crate::db::mysql::MysqlPoolManager;
-use crate::output::OutputEngine;
-use crate::output::redaction::SessionHasher;
-use crate::output::spill::ResultCache;
+use crate::modules::{Gateway, ToolRequest};
 use crate::secrets::{ConnectionRepository, SecretStore};
 use crate::security::{GuardDecision, QueryGuard};
 
@@ -41,39 +38,32 @@ pub struct QueryArgs {
 /// Executa ou valida (`--dry-run`) uma consulta SQL sob a política `readonly`.
 pub async fn execute<S: SecretStore>(
     args: QueryArgs,
-    repo: &ConnectionRepository<S>,
+    gateway: &Gateway<S>,
     ctx: &ExecutionContext,
     output_mode: OutputMode,
 ) -> Result<()> {
-    let alias = match args.connection {
-        Some(value) => Some(ConnectionAlias::parse(value)?),
-        None => None,
-    };
-
     if args.dry_run {
-        let (policy, fallback_warning) = resolve_dry_run_policy(alias.as_ref(), repo)?;
+        let alias = parse_alias(args.connection)?;
+        let (policy, fallback_warning) =
+            resolve_dry_run_policy(alias.as_ref(), gateway.repository())?;
         let decision = QueryGuard::validate_readonly(&args.sql, &policy, ctx, args.limit)?;
         let decision = with_warning(decision, fallback_warning);
         return render_guard_decision(&decision, output_mode);
     }
 
-    repo.check_store()?;
-    let config = repo.resolve(alias.as_ref())?;
-    let decision = QueryGuard::validate_readonly(&args.sql, &config.security, ctx, args.limit)?;
-    let hasher = SessionHasher::new();
-    let engine = OutputEngine::new(&config.output, &hasher)?;
-    let cache = ResultCache::open_default()?;
-    sweep_cache(&cache);
-
-    let pool_manager = MysqlPoolManager::new();
-    let result = pool_manager.execute_readonly(&config, &decision).await;
-    pool_manager.close_all().await;
-
-    let envelope = engine.prepare(result?, &cache)?;
-    let format = resolve_format(args.format, output_mode, config.output.default_format);
-    print_envelope(&envelope, format)?;
-    sweep_cache(&cache);
-    Ok(())
+    let request = ToolRequest::Query {
+        sql: args.sql,
+        limit: args.limit,
+    };
+    run_tool(
+        gateway,
+        ctx,
+        args.connection,
+        request,
+        args.format,
+        output_mode,
+    )
+    .await
 }
 
 /// Só a ausência de conexão padrão cai na política readonly padrão: qualquer outra falha do

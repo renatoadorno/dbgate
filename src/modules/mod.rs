@@ -1,0 +1,104 @@
+//! Serviços de leitura e diagnóstico compartilhados pela CLI e pelo servidor MCP.
+//!
+//! Toda operação passa pelo mesmo caminho: resolve a conexão, abre a [`Session`], executa
+//! (SQL externo pelo Query Guard, catálogo com parâmetros ligados) e entrega pelo Output
+//! Engine.
+
+pub mod database;
+pub mod rows;
+mod session;
+
+pub use session::Session;
+
+use crate::core::context::ExecutionContext;
+use crate::core::error::Result;
+use crate::core::model::{ConnectionAlias, ConnectionConfig, OutputFormat, QueryResultSet};
+use crate::db::mysql::MysqlPoolManager;
+use crate::output::redaction::SessionHasher;
+use crate::output::spill::ResultCache;
+use crate::output::{OutputEngine, ResultEnvelope};
+use crate::secrets::{ConnectionRepository, SecretStore};
+
+/// Operação de leitura pedida pela CLI ou por uma tool MCP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolRequest {
+    /// Consulta SQL de leitura do chamador.
+    Query {
+        /// SQL recebido.
+        sql: String,
+        /// Teto de linhas pedido, limitado por `max_rows`.
+        limit: Option<u64>,
+    },
+}
+
+/// Envelope pronto e o formato preferido da conexão para saída em pipe.
+#[derive(Debug, Clone)]
+pub struct Delivered {
+    /// Resultado protegido e dentro do orçamento.
+    pub envelope: ResultEnvelope,
+    /// `default_format` da política de saída da conexão.
+    pub default_format: OutputFormat,
+}
+
+/// Ponto único de execução: cofre, pools, cache e hasher da sessão do processo.
+pub struct Gateway<S: SecretStore> {
+    repo: ConnectionRepository<S>,
+    pools: MysqlPoolManager,
+    cache: ResultCache,
+    hasher: SessionHasher,
+}
+
+impl<S: SecretStore> Gateway<S> {
+    /// O hasher vive com o gateway: no MCP, o mesmo valor gera o mesmo hash em toda a sessão.
+    pub fn new(repo: ConnectionRepository<S>, cache: ResultCache) -> Self {
+        Self {
+            repo,
+            pools: MysqlPoolManager::new(),
+            cache,
+            hasher: SessionHasher::new(),
+        }
+    }
+
+    /// Repositório de conexões do cofre.
+    pub fn repository(&self) -> &ConnectionRepository<S> {
+        &self.repo
+    }
+
+    /// Cache de resultados paginados.
+    pub fn cache(&self) -> &ResultCache {
+        &self.cache
+    }
+
+    /// Executa a operação e entrega o envelope protegido.
+    pub async fn run(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        request: &ToolRequest,
+    ) -> Result<Delivered> {
+        let config = self.resolve(connection)?;
+        let session = Session::open(&config, ctx, &self.pools)?;
+        let engine = OutputEngine::new(&config.output, &self.hasher)?;
+        let result = dispatch(&session, request).await?;
+        Ok(Delivered {
+            envelope: engine.prepare(result, &self.cache)?,
+            default_format: config.output.default_format,
+        })
+    }
+
+    /// Fecha os pools abertos.
+    pub async fn close(&self) {
+        self.pools.close_all().await;
+    }
+
+    fn resolve(&self, connection: Option<&ConnectionAlias>) -> Result<ConnectionConfig> {
+        self.repo.check_store()?;
+        self.repo.resolve(connection)
+    }
+}
+
+async fn dispatch(session: &Session<'_>, request: &ToolRequest) -> Result<QueryResultSet> {
+    match request {
+        ToolRequest::Query { sql, limit } => database::run_query(session, sql, *limit).await,
+    }
+}
