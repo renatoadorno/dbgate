@@ -1,0 +1,38 @@
+[package]
+name = "dbgate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+description = "Gateway seguro em binário único (CLI + MCP) para agentes e humanos acessarem bancos MySQL"
+keywords = ["mysql", "mcp", "cli", "database", "security"]
+categories = ["command-line-utilities", "database"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+globset = "0.4"
+inquire = "0.9"
+keyring = "4"
+owo-colors = "4"
+rust_decimal = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlparser = { version = "0.64", features = ["visitor"] }
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring-native-roots",
+    "mysql-rsa",
+    "chrono",
+    "json",
+    "rust_decimal",
+] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-std"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[lints.rust]
+unsafe_code = "forbid"

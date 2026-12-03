@@ -1,0 +1,122 @@
+//! Motor de validação de consultas SQL baseado em AST (`QueryGuard`).
+
+mod inspector;
+mod limit;
+pub mod parser;
+pub mod rules;
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::core::context::{ExecutionContext, ExecutionSource};
+use crate::core::error::{DbgateError, Result};
+use crate::core::model::{SecurityPolicy, SecurityProfile};
+
+/// Categoria sintática da consulta identificada pelo AST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatementCategory {
+    /// Consulta de leitura (`SELECT`, `WITH ... SELECT`, `UNION`).
+    Select,
+    /// Comando de inspeção `SHOW` permitido.
+    Show,
+    /// Comando `DESCRIBE` / `DESC` / `EXPLAIN <table>`.
+    Describe,
+    /// Análise de plano de execução (`EXPLAIN <query>`).
+    Explain,
+    /// Comando de inserção (`INSERT` / `REPLACE`).
+    Insert,
+    /// Comando de atualização (`UPDATE` / `MERGE`).
+    Update,
+    /// Comando de remoção (`DELETE`).
+    Delete,
+    /// Comando DDL (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`).
+    Ddl,
+    /// Comando de controle de acesso (`GRANT`, `REVOKE`).
+    Dcl,
+    /// Controle de transação (`START TRANSACTION`, `COMMIT`, `ROLLBACK`).
+    Transaction,
+    /// Administração de sessão ou comandos operacionais (`SET`, `USE`, `FLUSH`, `CALL`).
+    SessionAdmin,
+    /// Comando de manutenção de tabela (`OPTIMIZE`, `ANALYZE`).
+    Maintenance,
+    /// SQL dinâmico (`PREPARE`, `EXECUTE`, `DEALLOCATE`).
+    DynamicSql,
+    /// Comando não reconhecido (sempre bloqueado por padrão).
+    Unknown,
+}
+
+/// Referência normalizada a uma tabela física detectada no AST.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct TableRef {
+    /// Schema explícito, quando qualificado no SQL (`schema.tabela`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// Nome da tabela física referenciada.
+    pub table: String,
+}
+
+impl TableRef {
+    /// Retorna o nome formatado (`schema.tabela` ou `tabela`).
+    pub fn display_name(&self) -> String {
+        match &self.schema {
+            Some(schema) => format!("{schema}.{}", self.table),
+            None => self.table.clone(),
+        }
+    }
+}
+
+/// Decisão emitida pelo Query Guard após validar e normalizar o SQL.
+#[derive(Debug, Clone, Serialize)]
+pub struct GuardDecision {
+    /// Identificador único da requisição originária.
+    pub request_id: Uuid,
+    /// Origem da execução (CLI ou MCP).
+    pub source: ExecutionSource,
+    /// Consulta SQL original recebida.
+    pub original_sql: String,
+    /// Consulta SQL efetivamente autorizada para envio ao banco.
+    pub effective_sql: String,
+    /// Categoria sintática identificada no AST.
+    pub category: StatementCategory,
+    /// Tabelas físicas referenciadas fora de CTEs locais.
+    pub referenced_tables: Vec<TableRef>,
+    /// Valor de `LIMIT` injetado ou reduzido pela política, se houver.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_applied: Option<u64>,
+    /// Avisos de segurança ou reescrita emitidos pelo guard.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Ponto de entrada único para validação de segurança de consultas SQL.
+pub struct QueryGuard;
+
+impl QueryGuard {
+    /// Valida uma consulta SQL sob a política da conexão e o contexto da execução.
+    pub fn validate_readonly(
+        sql: &str,
+        policy: &SecurityPolicy,
+        ctx: &ExecutionContext,
+        override_limit: Option<u64>,
+    ) -> Result<GuardDecision> {
+        let profile = policy.effective_profile(ctx.source);
+        ensure_supported_v1_profile(profile)?;
+
+        let mut statement = parser::parse_single_statement(sql, policy.max_query_bytes)?;
+        rules::evaluate_readonly(sql, &mut statement, policy, ctx, override_limit)
+    }
+}
+
+fn ensure_supported_v1_profile(profile: SecurityProfile) -> Result<()> {
+    match profile {
+        SecurityProfile::Readonly => Ok(()),
+        SecurityProfile::SafeWrite | SecurityProfile::Maintenance | SecurityProfile::Custom => {
+            Err(DbgateError::BlockedReadonlyMode {
+                operation: format!(
+                    "perfil `{profile}` ainda não habilitado nesta versão (v1 opera apenas em `readonly`)"
+                ),
+            })
+        }
+    }
+}

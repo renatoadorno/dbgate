@@ -1,0 +1,114 @@
+//! Decodificação tipada de linhas `MySqlRow` para `ColumnMeta` e `CellValue`.
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use rust_decimal::Decimal;
+use sqlx::mysql::MySqlRow;
+use sqlx::{Column, Row, TypeInfo, ValueRef};
+
+use crate::core::model::{BytePreview, CellValue, ColumnMeta};
+
+/// Extrai os metadados de coluna a partir de uma linha retornada pelo driver.
+pub fn extract_columns(row: &MySqlRow) -> Vec<ColumnMeta> {
+    let mut columns = Vec::with_capacity(row.columns().len());
+    for col in row.columns() {
+        columns.push(ColumnMeta {
+            name: col.name().to_string(),
+            type_name: col.type_info().name().to_string(),
+        });
+    }
+    columns
+}
+
+/// Decodifica todas as células de uma `MySqlRow`.
+pub fn decode_row(row: &MySqlRow, column_count: usize) -> Vec<CellValue> {
+    let mut values = Vec::with_capacity(column_count);
+    for idx in 0..column_count {
+        values.push(decode_cell(row, idx));
+    }
+    values
+}
+
+fn decode_cell(row: &MySqlRow, idx: usize) -> CellValue {
+    match row.try_get_raw(idx) {
+        Ok(raw) if raw.is_null() => return CellValue::Null,
+        Err(_) => return CellValue::Null,
+        Ok(_) => {}
+    }
+
+    let type_name = row.columns()[idx].type_info().name().to_ascii_uppercase();
+
+    if let Some(value) = decode_numeric_or_bool(row, idx, &type_name) {
+        return value;
+    }
+
+    if let Some(value) = decode_temporal_or_structured(row, idx, &type_name) {
+        return value;
+    }
+
+    decode_fallback(row, idx)
+}
+
+fn decode_numeric_or_bool(row: &MySqlRow, idx: usize, type_name: &str) -> Option<CellValue> {
+    match type_name {
+        "BOOLEAN" => row.try_get::<bool, _>(idx).ok().map(CellValue::Bool),
+        "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED" | "INT UNSIGNED"
+        | "BIGINT UNSIGNED" => row.try_get::<u64, _>(idx).ok().map(CellValue::Uint),
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
+            row.try_get::<i64, _>(idx).ok().map(CellValue::Int)
+        }
+        "FLOAT" => row
+            .try_get::<f32, _>(idx)
+            .ok()
+            .map(|v| CellValue::Float(f64::from(v))),
+        "DOUBLE" => row.try_get::<f64, _>(idx).ok().map(CellValue::Float),
+        "DECIMAL" | "NEWDECIMAL" => row
+            .try_get::<Decimal, _>(idx)
+            .ok()
+            .map(|d| CellValue::Decimal(d.to_string())),
+        _ => None,
+    }
+}
+
+fn decode_temporal_or_structured(row: &MySqlRow, idx: usize, type_name: &str) -> Option<CellValue> {
+    match type_name {
+        "JSON" => row
+            .try_get::<serde_json::Value, _>(idx)
+            .ok()
+            .map(CellValue::Json),
+        "DATE" => row
+            .try_get::<NaiveDate, _>(idx)
+            .ok()
+            .map(|d| CellValue::String(d.format("%Y-%m-%d").to_string())),
+        "DATETIME" => row
+            .try_get::<NaiveDateTime, _>(idx)
+            .ok()
+            .map(|dt| CellValue::String(dt.format("%Y-%m-%dT%H:%M:%S%.f").to_string())),
+        "TIMESTAMP" => row
+            .try_get::<DateTime<Utc>, _>(idx)
+            .ok()
+            .map(|dt| CellValue::String(dt.to_rfc3339())),
+        "TIME" => row
+            .try_get::<NaiveTime, _>(idx)
+            .ok()
+            .map(|t| CellValue::String(t.format("%H:%M:%S%.f").to_string())),
+        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "GEOMETRY"
+        | "BIT" => row
+            .try_get::<Vec<u8>, _>(idx)
+            .ok()
+            .map(|bytes| CellValue::Bytes(BytePreview::from_slice(&bytes))),
+        _ => None,
+    }
+}
+
+fn decode_fallback(row: &MySqlRow, idx: usize) -> CellValue {
+    if let Ok(text) = row.try_get::<String, _>(idx) {
+        return CellValue::String(text);
+    }
+    if let Ok(bytes) = row.try_get::<Vec<u8>, _>(idx) {
+        return match String::from_utf8(bytes) {
+            Ok(text) => CellValue::String(text),
+            Err(err) => CellValue::Bytes(BytePreview::from_slice(err.as_bytes())),
+        };
+    }
+    CellValue::String("<valor não decodificável>".to_string())
+}

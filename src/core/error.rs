@@ -1,0 +1,480 @@
+//! Erros tipados com códigos estruturados e dicas acionáveis em pt-BR.
+
+use serde::Serialize;
+use thiserror::Error;
+
+/// Códigos padronizados de erro para CLI (`--json`) e servidor MCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    /// Entrada inválida fornecida pelo usuário ou agente.
+    InvalidInput,
+    /// Apelido de conexão fora do formato permitido.
+    InvalidAlias,
+    /// URI de conexão MySQL malformada ou com esquema não suportado.
+    InvalidUri,
+    /// Conexão solicitada não existe no cofre do sistema.
+    ConnectionNotFound,
+    /// Tentativa de cadastrar apelido já existente no cofre.
+    ConnectionAlreadyExists,
+    /// Nenhuma conexão informada e sem padrão configurado.
+    NoDefaultConnection,
+    /// Tentativa de definir conexão de produção como padrão sem confirmação explícita.
+    ProdDefaultBlocked,
+    /// Cofre de credenciais do sistema operacional indisponível.
+    KeyringUnavailable,
+    /// Erro inesperado ao ler ou gravar no cofre do sistema.
+    KeyringError,
+    /// Falha ao serializar ou interpretar dados JSON.
+    SerializationError,
+    /// Falha ao estabelecer conexão de rede ou autenticação com o MySQL.
+    DatabaseConnectionFailed,
+    /// Tempo limite excedido ao conectar ou executar consulta no MySQL.
+    DatabaseTimeout,
+    /// Erro retornado pelo MySQL durante a execução da consulta.
+    DatabaseQueryError,
+    /// Erro de sintaxe SQL detectado pelo parser AST.
+    SqlSyntaxError,
+    /// Consulta excede o limite máximo de tamanho configurado.
+    BlockedQueryTooLarge,
+    /// Comentário executável (`/*! ... */`) ou optimizer hint perigoso detectado.
+    BlockedExecutableComment,
+    /// Múltiplos statements na mesma chamada SQL.
+    BlockedMultipleStatements,
+    /// Operação de escrita ou manutenção bloqueada em perfil somente leitura.
+    BlockedReadonlyMode,
+    /// Tipo de comando SQL proibido pela política de segurança.
+    BlockedStatementType,
+    /// Cláusula de bloqueio de leitura (`FOR UPDATE`/`FOR SHARE`/`LOCK IN SHARE MODE`).
+    BlockedLockingRead,
+    /// Exportação para arquivo ou variável via `SELECT ... INTO`.
+    BlockedFileExport,
+    /// Função SQL perigosa ou causadora de negação de serviço.
+    BlockedDangerousFunction,
+    /// Acesso direto ao schema de sistema protegido (`mysql.*`).
+    BlockedSensitiveSchema,
+    /// Acesso à tabela bloqueado por `deny_tables` ou ausente de `allow_tables`.
+    BlockedTableAccess,
+    /// Ausência ou excesso de cláusula `LIMIT` em modo estrito.
+    BlockedLimitExceeded,
+    /// Operação interativa cancelada pelo usuário.
+    InteractiveCancelled,
+}
+
+/// Envelope estruturado de erro seguro para exibição em JSON ou retorno a agentes.
+#[derive(Debug, Clone, Serialize)]
+pub struct ErrorEnvelope {
+    /// Indica falha na operação.
+    pub error: bool,
+    /// Código padronizado do erro.
+    pub code: ErrorCode,
+    /// Mensagem descritiva em pt-BR.
+    pub message: String,
+    /// Sugestão acionável para corrigir ou contornar o problema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// Erro principal do domínio `dbgate`.
+#[derive(Debug, Error)]
+pub enum DbgateError {
+    /// Erro de validação de entrada.
+    #[error("Entrada inválida: {message}")]
+    InvalidInput {
+        /// Descrição do erro de entrada.
+        message: String,
+        /// Dica opcional de correção.
+        hint: Option<String>,
+    },
+
+    /// Apelido fora das regras de nomenclatura.
+    #[error("Apelido de conexão inválido \"{alias}\": {reason}")]
+    InvalidAlias {
+        /// Apelido rejeitado.
+        alias: String,
+        /// Motivo da rejeição.
+        reason: String,
+    },
+
+    /// URI de conexão inválida.
+    #[error("URI MySQL inválida: {reason}")]
+    InvalidUri {
+        /// Motivo da rejeição da URI.
+        reason: String,
+    },
+
+    /// Apelido inexistente no cofre.
+    #[error("Conexão \"{alias}\" não encontrada no cofre do sistema.")]
+    ConnectionNotFound {
+        /// Apelido procurado.
+        alias: String,
+    },
+
+    /// Apelido duplicado no cofre.
+    #[error("Já existe uma conexão cadastrada com o apelido \"{alias}\".")]
+    ConnectionAlreadyExists {
+        /// Apelido duplicado.
+        alias: String,
+    },
+
+    /// Sem conexão informada nem padrão definido.
+    #[error("Nenhuma conexão foi informada e não há conexão padrão configurada.")]
+    NoDefaultConnection,
+
+    /// Proteção contra definir produção como conexão padrão acidentalmente.
+    #[error(
+        "A conexão \"{alias}\" está marcada como produção (prod) e não pode ser definida como padrão sem confirmação explícita."
+    )]
+    ProdDefaultBlocked {
+        /// Apelido da conexão de produção.
+        alias: String,
+    },
+
+    /// Cofre do sistema operacional inacessível.
+    #[error("Cofre de credenciais do sistema indisponível: {details}")]
+    KeyringUnavailable {
+        /// Detalhe técnico sanitizado.
+        details: String,
+    },
+
+    /// Erro geral no cofre do sistema operacional.
+    #[error("Falha ao acessar o cofre de credenciais do sistema: {details}")]
+    KeyringError {
+        /// Detalhe técnico sanitizado.
+        details: String,
+    },
+
+    /// Falha de serialização ou desserialização JSON.
+    #[error("Falha ao serializar ou ler dados estruturados: {details}")]
+    SerializationError {
+        /// Detalhe do erro de serialização.
+        details: String,
+    },
+
+    /// Falha de conexão ao MySQL.
+    #[error("Falha ao conectar ao banco MySQL: {details}")]
+    DatabaseConnectionFailed {
+        /// Detalhe técnico sanitizado (sem senha).
+        details: String,
+    },
+
+    /// Timeout ao conectar ou executar consulta no MySQL.
+    #[error("Tempo limite excedido ({timeout_ms} ms) ao comunicar com o banco MySQL.")]
+    DatabaseTimeout {
+        /// Limite configurado em milissegundos.
+        timeout_ms: u64,
+    },
+
+    /// Erro retornado pelo servidor MySQL durante a consulta.
+    #[error("Erro ao executar consulta no MySQL: {details}")]
+    DatabaseQueryError {
+        /// Detalhe técnico sanitizado.
+        details: String,
+    },
+
+    /// Erro de sintaxe no parser SQL.
+    #[error("Erro de sintaxe SQL: {details}")]
+    SqlSyntaxError {
+        /// Mensagem retornada pelo parser SQL.
+        details: String,
+    },
+
+    /// Consulta excede o limite de bytes da política.
+    #[error(
+        "Consulta bloqueada: tamanho de {size_bytes} bytes excede o limite de {max_bytes} bytes."
+    )]
+    BlockedQueryTooLarge {
+        /// Tamanho recebido em bytes.
+        size_bytes: usize,
+        /// Teto permitido em bytes.
+        max_bytes: usize,
+    },
+
+    /// Bloqueio de comentário executável ou optimizer hint perigoso.
+    #[error(
+        "Consulta bloqueada: comentários executáveis do MySQL (`/*! ... */`) ou hints de alteração de sessão não são permitidos."
+    )]
+    BlockedExecutableComment,
+
+    /// Bloqueio de múltiplos statements na mesma chamada.
+    #[error(
+        "Consulta bloqueada: múltiplos statements ({count}) em uma única chamada não são permitidos."
+    )]
+    BlockedMultipleStatements {
+        /// Quantidade de statements encontrados.
+        count: usize,
+    },
+
+    /// Bloqueio de escrita ou manutenção em perfil somente leitura.
+    #[error(
+        "Consulta bloqueada em modo somente leitura (`readonly`): operação \"{operation}\" não permitida."
+    )]
+    BlockedReadonlyMode {
+        /// Operação identificada no SQL.
+        operation: String,
+    },
+
+    /// Bloqueio de tipo de comando proibido.
+    #[error(
+        "Consulta bloqueada pela política de segurança: comando \"{operation}\" não é permitido."
+    )]
+    BlockedStatementType {
+        /// Comando identificado no SQL.
+        operation: String,
+    },
+
+    /// Bloqueio de leitura com trava de linhas.
+    #[error(
+        "Consulta bloqueada: cláusulas de bloqueio de linha (`FOR UPDATE` / `FOR SHARE` / `LOCK IN SHARE MODE`) não são permitidas em modo somente leitura."
+    )]
+    BlockedLockingRead,
+
+    /// Bloqueio de `SELECT ... INTO`.
+    #[error(
+        "Consulta bloqueada: cláusulas `SELECT ... INTO` (como `INTO OUTFILE` ou `INTO DUMPFILE`) não são permitidas."
+    )]
+    BlockedFileExport,
+
+    /// Bloqueio de função SQL perigosa.
+    #[error("Consulta bloqueada: função de risco \"{function}\" não é permitida.")]
+    BlockedDangerousFunction {
+        /// Nome normalizado da função bloqueada.
+        function: String,
+    },
+
+    /// Bloqueio de acesso ao schema de sistema protegido.
+    #[error("Consulta bloqueada: acesso direto ao schema de sistema \"{schema}\" não é permitido.")]
+    BlockedSensitiveSchema {
+        /// Schema bloqueado.
+        schema: String,
+    },
+
+    /// Bloqueio por `deny_tables` ou ausência em `allow_tables`.
+    #[error(
+        "Consulta bloqueada: acesso à tabela \"{table}\" não autorizado pela política da conexão ({reason})."
+    )]
+    BlockedTableAccess {
+        /// Nome da tabela ou `schema.tabela`.
+        table: String,
+        /// Motivo do bloqueio.
+        reason: String,
+    },
+
+    /// Bloqueio por `LIMIT` ausente, não literal ou acima do teto em modo estrito.
+    #[error("Consulta bloqueada: {reason}")]
+    BlockedLimitExceeded {
+        /// Descrição objetiva da violação de limite.
+        reason: String,
+        /// Limite máximo aceito pela política.
+        max_rows: u64,
+    },
+
+    /// Cancelamento interativo via Ctrl+C ou Esc.
+    #[error("Operação cancelada pelo usuário.")]
+    InteractiveCancelled,
+}
+
+/// Alias de resultado padrão do crate `dbgate`.
+pub type Result<T> = std::result::Result<T, DbgateError>;
+
+impl DbgateError {
+    /// Constrói um erro de entrada inválida com dica opcional.
+    pub fn invalid_input(message: impl Into<String>, hint: Option<impl Into<String>>) -> Self {
+        Self::InvalidInput {
+            message: message.into(),
+            hint: hint.map(Into::into),
+        }
+    }
+
+    /// Retorna o código estruturado associado ao erro.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::InvalidInput { .. } => ErrorCode::InvalidInput,
+            Self::InvalidAlias { .. } => ErrorCode::InvalidAlias,
+            Self::InvalidUri { .. } => ErrorCode::InvalidUri,
+            Self::ConnectionNotFound { .. } => ErrorCode::ConnectionNotFound,
+            Self::ConnectionAlreadyExists { .. } => ErrorCode::ConnectionAlreadyExists,
+            Self::NoDefaultConnection => ErrorCode::NoDefaultConnection,
+            Self::ProdDefaultBlocked { .. } => ErrorCode::ProdDefaultBlocked,
+            Self::KeyringUnavailable { .. } => ErrorCode::KeyringUnavailable,
+            Self::KeyringError { .. } => ErrorCode::KeyringError,
+            Self::SerializationError { .. } => ErrorCode::SerializationError,
+            Self::DatabaseConnectionFailed { .. } => ErrorCode::DatabaseConnectionFailed,
+            Self::DatabaseTimeout { .. } => ErrorCode::DatabaseTimeout,
+            Self::DatabaseQueryError { .. } => ErrorCode::DatabaseQueryError,
+            Self::SqlSyntaxError { .. } => ErrorCode::SqlSyntaxError,
+            Self::BlockedQueryTooLarge { .. } => ErrorCode::BlockedQueryTooLarge,
+            Self::BlockedExecutableComment => ErrorCode::BlockedExecutableComment,
+            Self::BlockedMultipleStatements { .. } => ErrorCode::BlockedMultipleStatements,
+            Self::BlockedReadonlyMode { .. } => ErrorCode::BlockedReadonlyMode,
+            Self::BlockedStatementType { .. } => ErrorCode::BlockedStatementType,
+            Self::BlockedLockingRead => ErrorCode::BlockedLockingRead,
+            Self::BlockedFileExport => ErrorCode::BlockedFileExport,
+            Self::BlockedDangerousFunction { .. } => ErrorCode::BlockedDangerousFunction,
+            Self::BlockedSensitiveSchema { .. } => ErrorCode::BlockedSensitiveSchema,
+            Self::BlockedTableAccess { .. } => ErrorCode::BlockedTableAccess,
+            Self::BlockedLimitExceeded { .. } => ErrorCode::BlockedLimitExceeded,
+            Self::InteractiveCancelled => ErrorCode::InteractiveCancelled,
+        }
+    }
+
+    /// Retorna uma dica acionável em pt-BR quando aplicável.
+    pub fn hint(&self) -> Option<String> {
+        if let Some(dynamic) = self.dynamic_hint() {
+            return Some(dynamic);
+        }
+        static_hint_for_code(self.code()).map(str::to_string)
+    }
+
+    fn dynamic_hint(&self) -> Option<String> {
+        match self {
+            Self::InvalidInput { hint, .. } => hint.clone(),
+            Self::ConnectionAlreadyExists { alias } => Some(format!(
+                "Use `dbgate conn edit {alias}` para atualizar ou escolha outro apelido."
+            )),
+            Self::ProdDefaultBlocked { alias } => Some(format!(
+                "Se tiver certeza, execute `dbgate conn default {alias} --allow-prod-default`."
+            )),
+            Self::BlockedQueryTooLarge { max_bytes, .. } => Some(format!(
+                "Reduza o tamanho da consulta para no máximo {max_bytes} bytes ou divida em consultas menores."
+            )),
+            Self::BlockedLimitExceeded { max_rows, .. } => Some(format!(
+                "Adicione ou ajuste a cláusula `LIMIT` para no máximo {max_rows} linhas."
+            )),
+            Self::InvalidAlias { .. }
+            | Self::InvalidUri { .. }
+            | Self::ConnectionNotFound { .. }
+            | Self::NoDefaultConnection
+            | Self::KeyringUnavailable { .. }
+            | Self::KeyringError { .. }
+            | Self::SerializationError { .. }
+            | Self::DatabaseConnectionFailed { .. }
+            | Self::DatabaseTimeout { .. }
+            | Self::DatabaseQueryError { .. }
+            | Self::SqlSyntaxError { .. }
+            | Self::BlockedExecutableComment
+            | Self::BlockedMultipleStatements { .. }
+            | Self::BlockedReadonlyMode { .. }
+            | Self::BlockedStatementType { .. }
+            | Self::BlockedLockingRead
+            | Self::BlockedFileExport
+            | Self::BlockedDangerousFunction { .. }
+            | Self::BlockedSensitiveSchema { .. }
+            | Self::BlockedTableAccess { .. }
+            | Self::InteractiveCancelled => None,
+        }
+    }
+
+    /// Converte o erro no envelope estruturado para saída JSON ou MCP.
+    pub fn to_envelope(&self) -> ErrorEnvelope {
+        ErrorEnvelope {
+            error: true,
+            code: self.code(),
+            message: self.to_string(),
+            hint: self.hint(),
+        }
+    }
+}
+
+fn static_hint_for_code(code: ErrorCode) -> Option<&'static str> {
+    if let Some(hint) = static_connection_hint(code) {
+        return Some(hint);
+    }
+    static_guard_hint(code)
+}
+
+fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
+    match code {
+        ErrorCode::InvalidAlias => Some(
+            "Use apenas letras, números, ponto, hífen ou underscore (1 a 64 caracteres, começando com letra ou número).",
+        ),
+        ErrorCode::InvalidUri => Some(
+            "Formato esperado: mysql://usuario:senha@host:3306/banco (envie via stdin para não expor credenciais no histórico).",
+        ),
+        ErrorCode::ConnectionNotFound => {
+            Some("Execute `dbgate conn list` para ver os apelidos cadastrados.")
+        }
+        ErrorCode::NoDefaultConnection => Some(
+            "Informe `-c <apelido>` ou defina um padrão seguro com `dbgate conn default <apelido>`.",
+        ),
+        ErrorCode::KeyringUnavailable => Some(
+            "Verifique se o cofre do sistema (macOS Keychain, Secret Service no Linux ou Credential Manager no Windows) está ativo e desbloqueado.",
+        ),
+        ErrorCode::DatabaseConnectionFailed => Some(
+            "Verifique endereço, porta, credenciais, firewall e modo TLS configurados com `dbgate conn show <apelido>`.",
+        ),
+        ErrorCode::DatabaseTimeout => Some(
+            "Otimize a consulta com filtros/índices ou ajuste `--query-timeout-ms` com `dbgate conn edit`.",
+        ),
+        ErrorCode::InvalidInput
+        | ErrorCode::ConnectionAlreadyExists
+        | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::KeyringError
+        | ErrorCode::SerializationError
+        | ErrorCode::DatabaseQueryError
+        | ErrorCode::SqlSyntaxError
+        | ErrorCode::BlockedQueryTooLarge
+        | ErrorCode::BlockedExecutableComment
+        | ErrorCode::BlockedMultipleStatements
+        | ErrorCode::BlockedReadonlyMode
+        | ErrorCode::BlockedStatementType
+        | ErrorCode::BlockedLockingRead
+        | ErrorCode::BlockedFileExport
+        | ErrorCode::BlockedDangerousFunction
+        | ErrorCode::BlockedSensitiveSchema
+        | ErrorCode::BlockedTableAccess
+        | ErrorCode::BlockedLimitExceeded
+        | ErrorCode::InteractiveCancelled => None,
+    }
+}
+
+fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
+    match code {
+        ErrorCode::SqlSyntaxError => Some(
+            "Revise a sintaxe MySQL da consulta e tente novamente com um único comando válido.",
+        ),
+        ErrorCode::BlockedExecutableComment => Some(
+            "Remova comentários condicionais (`/*! ... */`) ou hints de alteração de sessão e escreva o SQL explicitamente.",
+        ),
+        ErrorCode::BlockedMultipleStatements => {
+            Some("Envie apenas um único comando SQL por chamada.")
+        }
+        ErrorCode::BlockedReadonlyMode => Some(
+            "Esta conexão permite apenas leituras (`SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN`). Reescreva a consulta como leitura ou utilize outra conexão autorizada.",
+        ),
+        ErrorCode::BlockedStatementType => Some(
+            "Comandos de alteração estrutural, permissões, arquivos, sessão ou SQL dinâmico são bloqueados por segurança.",
+        ),
+        ErrorCode::BlockedLockingRead => Some(
+            "Remova `FOR UPDATE`, `FOR SHARE` ou `LOCK IN SHARE MODE` para executar uma leitura sem bloqueios.",
+        ),
+        ErrorCode::BlockedFileExport => {
+            Some("Remova a cláusula `INTO` e leia os dados normalmente pelo retorno estruturado.")
+        }
+        ErrorCode::BlockedDangerousFunction => {
+            Some("Remova funções de atraso, benchmark, trava ou leitura de arquivo do servidor.")
+        }
+        ErrorCode::BlockedSensitiveSchema => Some(
+            "Consulte apenas schemas de aplicação ou `information_schema`/`performance_schema`/`sys` conforme necessário.",
+        ),
+        ErrorCode::BlockedTableAccess => Some(
+            "Verifique tabelas permitidas e bloqueadas da conexão com `dbgate conn show <apelido>`.",
+        ),
+        ErrorCode::InvalidInput
+        | ErrorCode::InvalidAlias
+        | ErrorCode::InvalidUri
+        | ErrorCode::ConnectionNotFound
+        | ErrorCode::ConnectionAlreadyExists
+        | ErrorCode::NoDefaultConnection
+        | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::KeyringUnavailable
+        | ErrorCode::KeyringError
+        | ErrorCode::SerializationError
+        | ErrorCode::DatabaseConnectionFailed
+        | ErrorCode::DatabaseTimeout
+        | ErrorCode::DatabaseQueryError
+        | ErrorCode::BlockedQueryTooLarge
+        | ErrorCode::BlockedLimitExceeded
+        | ErrorCode::InteractiveCancelled => None,
+    }
+}
