@@ -6,7 +6,9 @@ use sqlparser::ast::Statement;
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::SecurityPolicy;
-use crate::security::inspector::{inspect_statement, is_allowed_show_variable};
+use crate::security::inspector::{
+    inspect_statement, is_allowed_show_variable, is_show_table_status,
+};
 use crate::security::limit::plan_query_limit;
 use crate::security::parser::parse_single_statement;
 use crate::security::rewrite::{LimitEdit, build_effective_sql};
@@ -187,9 +189,7 @@ fn validate_show_table_status_allowlist(
     }
 
     if let Statement::ShowVariable { variable } = statement
-        && variable.len() >= 2
-        && variable[0].value.eq_ignore_ascii_case("TABLE")
-        && variable[1].value.eq_ignore_ascii_case("STATUS")
+        && is_show_table_status(variable)
     {
         return Err(DbgateError::BlockedTableAccess {
             table: "*".to_string(),

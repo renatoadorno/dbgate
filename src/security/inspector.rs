@@ -12,20 +12,6 @@ use sqlparser::ast::{
 use crate::core::error::{DbgateError, Result};
 use crate::security::TableRef;
 
-const DANGEROUS_FUNCTIONS: &[&str] = &[
-    "sleep",
-    "benchmark",
-    "load_file",
-    "get_lock",
-    "release_lock",
-    "release_all_locks",
-    "is_free_lock",
-    "is_used_lock",
-    "sys_exec",
-    "sys_eval",
-    "do_system",
-];
-
 /// Resultado da inspeção profunda de um statement AST.
 #[derive(Debug, Default)]
 pub struct InspectionReport {
@@ -319,6 +305,20 @@ fn leaf_entry_ptr(leaf: &SetExpr) -> Option<usize> {
 }
 
 fn is_dangerous_function(name_lower: &str) -> bool {
+    const DANGEROUS_FUNCTIONS: &[&str] = &[
+        "sleep",
+        "benchmark",
+        "load_file",
+        "get_lock",
+        "release_lock",
+        "release_all_locks",
+        "is_free_lock",
+        "is_used_lock",
+        "sys_exec",
+        "sys_eval",
+        "do_system",
+    ];
+
     for blocked in DANGEROUS_FUNCTIONS {
         if *blocked == name_lower {
             return true;
@@ -395,10 +395,7 @@ fn collect_show_columns_target(
 
 /// Extrai alvos de tabela/schema para as formas permitidas de `Statement::ShowVariable` no MySQL.
 fn collect_show_variable_targets(variable: &[Ident], inspector: &mut ScopeInspector) -> Result<()> {
-    let mut words = Vec::with_capacity(variable.len());
-    for ident in variable {
-        words.push(ident.value.as_str());
-    }
+    let words = variable_words(variable);
 
     if is_show_index_variable(&words) {
         return extract_show_index_targets(&words, inspector);
@@ -415,11 +412,21 @@ fn collect_show_variable_targets(variable: &[Ident], inspector: &mut ScopeInspec
 
 /// Verifica se `Statement::ShowVariable` representa um `SHOW` seguro conhecido no MySQL.
 pub fn is_allowed_show_variable(variable: &[Ident]) -> bool {
+    let words = variable_words(variable);
+    is_show_index_variable(&words) || is_show_table_status_variable(&words)
+}
+
+/// `SHOW TABLE STATUS` chega ao AST como `Statement::ShowVariable`.
+pub fn is_show_table_status(variable: &[Ident]) -> bool {
+    is_show_table_status_variable(&variable_words(variable))
+}
+
+fn variable_words(variable: &[Ident]) -> Vec<&str> {
     let mut words = Vec::with_capacity(variable.len());
     for ident in variable {
         words.push(ident.value.as_str());
     }
-    is_show_index_variable(&words) || is_show_table_status_variable(&words)
+    words
 }
 
 fn is_show_index_variable(words: &[&str]) -> bool {

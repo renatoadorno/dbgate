@@ -65,7 +65,7 @@ pub fn parse_single_statement(sql: &str, max_query_bytes: usize) -> Result<State
 }
 
 /// Detecta comentários executáveis MySQL (`/*! ... */`) e optimizer hints de sessão (`/*+ SET_VAR */`).
-pub fn contains_mysql_executable_comment(sql: &str) -> bool {
+fn contains_mysql_executable_comment(sql: &str) -> bool {
     let bytes = sql.as_bytes();
     let mut idx = 0;
 
