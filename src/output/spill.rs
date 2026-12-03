@@ -105,17 +105,31 @@ impl ResultCache {
     }
 
     /// Grava o resultado completo e devolve o id para leitura por blocos.
+    ///
+    /// Um resultado maior que o teto inteiro é recusado: a limpeza seguinte o apagaria e o
+    /// `result_id` entregue ao agente morreria na hora.
     pub fn store(&self, result: &SafeResult) -> Result<ResultId> {
         let id = ResultId::generate();
         let payload =
             serde_json::to_vec(result).map_err(|err| DbgateError::SerializationError {
                 details: err.to_string(),
             })?;
+        let size = payload.len() as u64;
+        if size > self.limits.max_disk_bytes {
+            return Err(DbgateError::ResultCacheError {
+                details: format!(
+                    "o resultado tem {size} bytes e passa do teto de {} bytes do cache; refine a consulta com filtros ou menos colunas.",
+                    self.limits.max_disk_bytes
+                ),
+            });
+        }
+
         let temp_path = self.dir.join(format!("{id}{TEMP_SUFFIX}"));
         let final_path = self.entry_path(&id);
         write_private(&temp_path, &payload)?;
-        fs::rename(&temp_path, &final_path)
-            .map_err(|err| io_failure("gravar", &final_path, err))?;
+        if let Err(err) = fs::rename(&temp_path, &final_path) {
+            return Err(discard(&temp_path, io_failure("gravar", &final_path, err)));
+        }
         Ok(id)
     }
 
@@ -316,8 +330,20 @@ fn write_private(path: &Path, payload: &[u8]) -> Result<()> {
     let mut file = options
         .open(path)
         .map_err(|err| io_failure("criar", path, err))?;
-    file.write_all(payload)
-        .map_err(|err| io_failure("gravar", path, err))
+    if let Err(err) = file.write_all(payload) {
+        return Err(discard(path, io_failure("gravar", path, err)));
+    }
+    Ok(())
+}
+
+/// Só apaga o temporário que este processo criou; se nem isso der, a limpeza por TTL o leva.
+fn discard(path: &Path, failure: DbgateError) -> DbgateError {
+    let Err(cleanup) = remove_entry(path) else {
+        return failure;
+    };
+    DbgateError::ResultCacheError {
+        details: format!("{failure}; o temporário também não foi removido: {cleanup}"),
+    }
 }
 
 fn remove_entry(path: &Path) -> Result<()> {

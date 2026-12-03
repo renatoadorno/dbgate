@@ -5,11 +5,11 @@ use owo_colors::OwoColorize;
 use serde::Serialize;
 
 use crate::cli::json::print_json;
-use crate::cli::result_output::{print_envelope, resolve_format, sweep_warning};
+use crate::cli::result_output::{print_envelope, resolve_format, sweep_cache};
 use crate::core::error::Result;
 use crate::core::model::{OutputFormat, OutputMode};
 use crate::output::spill::ResultCache;
-use crate::output::{ChunkRequest, ResultEnvelope, read_chunk};
+use crate::output::{ChunkRequest, read_chunk};
 
 /// Argumentos do subcomando `dbgate results`.
 #[derive(Debug, Args)]
@@ -73,7 +73,7 @@ fn handle_read(args: ReadArgs, output_mode: OutputMode) -> Result<()> {
         format,
     } = args;
     let cache = ResultCache::open_default()?;
-    let warning = sweep_warning(&cache);
+    sweep_cache(&cache);
     let envelope = read_chunk(
         &cache,
         &ChunkRequest {
@@ -83,7 +83,6 @@ fn handle_read(args: ReadArgs, output_mode: OutputMode) -> Result<()> {
             columns,
         },
     )?;
-    let envelope = with_warning(envelope, warning);
     print_envelope(
         &envelope,
         resolve_format(format, output_mode, OutputFormat::default()),
@@ -101,17 +100,5 @@ fn handle_clean(output_mode: OutputMode) -> Result<()> {
             );
             Ok(())
         }
-    }
-}
-
-fn with_warning(envelope: ResultEnvelope, warning: Option<String>) -> ResultEnvelope {
-    let Some(warning) = warning else {
-        return envelope;
-    };
-    let mut warnings = envelope.warnings;
-    warnings.push(warning);
-    ResultEnvelope {
-        warnings,
-        ..envelope
     }
 }

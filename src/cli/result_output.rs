@@ -39,21 +39,24 @@ pub(crate) fn print_envelope(envelope: &ResultEnvelope, format: OutputFormat) ->
         println!();
     }
 
-    let notice_color = color_for(&io::stderr());
     for notice in &rendered.notices {
-        match notice_color {
-            ColorChoice::Enabled => eprintln!("{} {}", "!".yellow().bold(), notice.yellow()),
-            ColorChoice::Disabled => eprintln!("! {notice}"),
-        }
+        print_notice(notice);
     }
     Ok(())
 }
 
-/// Falha na limpeza não impede a consulta: vira aviso para o usuário agir.
-pub(crate) fn sweep_warning(cache: &ResultCache) -> Option<String> {
-    match cache.sweep() {
-        Ok(_) => None,
-        Err(err) => Some(format!("Limpeza do cache de resultados falhou: {err}")),
+/// Falha na limpeza não impede a consulta: o aviso vai direto à saída de erro, fora do
+/// envelope já medido pelo orçamento.
+pub(crate) fn sweep_cache(cache: &ResultCache) {
+    if let Err(err) = cache.sweep() {
+        print_notice(&format!("Limpeza do cache de resultados falhou: {err}"));
+    }
+}
+
+fn print_notice(notice: &str) {
+    match color_for(&io::stderr()) {
+        ColorChoice::Enabled => eprintln!("{} {}", "!".yellow().bold(), notice.yellow()),
+        ColorChoice::Disabled => eprintln!("! {notice}"),
     }
 }
 

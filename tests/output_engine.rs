@@ -393,6 +393,22 @@ fn disk_cap_removes_oldest_results_first() {
 }
 
 #[test]
+fn result_larger_than_disk_cap_is_refused_without_leftovers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = open_cache(&dir, ONE_HOUR, 100);
+    let policy = OutputPolicy::default();
+    let hasher = SessionHasher::new();
+    let engine = OutputEngine::new(&policy, &hasher).expect("política válida");
+
+    let Err(err) = engine.prepare(result_set(&["id", "label"], numbered_rows(30)), &cache) else {
+        panic!("resultado maior que o teto do cache deveria falhar");
+    };
+
+    assert_eq!(err.code(), ErrorCode::ResultCacheError);
+    assert!(cached_files(&dir).is_empty(), "nada fica no diretório");
+}
+
+#[test]
 fn clear_removes_every_cached_result() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cache = open_cache(&dir, ONE_HOUR, TEN_MIB);

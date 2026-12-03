@@ -4,12 +4,10 @@ use clap::Args;
 use owo_colors::OwoColorize;
 
 use crate::cli::json::print_json;
-use crate::cli::result_output::{print_envelope, resolve_format, sweep_warning};
+use crate::cli::result_output::{print_envelope, resolve_format, sweep_cache};
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::{
-    ConnectionAlias, OutputFormat, OutputMode, QueryResultSet, SecurityPolicy,
-};
+use crate::core::model::{ConnectionAlias, OutputFormat, OutputMode, SecurityPolicy};
 use crate::db::mysql::MysqlPoolManager;
 use crate::output::OutputEngine;
 use crate::output::redaction::SessionHasher;
@@ -65,24 +63,17 @@ pub async fn execute<S: SecretStore>(
     let hasher = SessionHasher::new();
     let engine = OutputEngine::new(&config.output, &hasher)?;
     let cache = ResultCache::open_default()?;
-    let cache_warning = sweep_warning(&cache);
+    sweep_cache(&cache);
 
     let pool_manager = MysqlPoolManager::new();
     let result = pool_manager.execute_readonly(&config, &decision).await;
     pool_manager.close_all().await;
 
-    let envelope = engine.prepare(with_result_warning(result?, cache_warning), &cache)?;
+    let envelope = engine.prepare(result?, &cache)?;
     let format = resolve_format(args.format, output_mode, config.output.default_format);
-    print_envelope(&envelope, format)
-}
-
-fn with_result_warning(result: QueryResultSet, warning: Option<String>) -> QueryResultSet {
-    let Some(warning) = warning else {
-        return result;
-    };
-    let mut warnings = result.warnings;
-    warnings.push(warning);
-    QueryResultSet { warnings, ..result }
+    print_envelope(&envelope, format)?;
+    sweep_cache(&cache);
+    Ok(())
 }
 
 /// Só a ausência de conexão padrão cai na política readonly padrão: qualquer outra falha do

@@ -293,7 +293,9 @@ fn unknown_column(name: &str, columns: &[ColumnSchema]) -> DbgateError {
 }
 
 /// O envelope sem linhas é medido com os maiores valores possíveis dos campos de
-/// navegação, então trocar pelos valores reais nunca estoura o orçamento.
+/// navegação, então trocar pelos valores reais nunca estoura o orçamento. O orçamento
+/// limita as linhas: metadados (colunas, avisos, redação) sempre vão, mesmo que sozinhos
+/// passem do teto, porque sem eles o agente não sabe o que ficou de fora.
 fn page(safe: &SafeResult, request: PageRequest<'_>) -> Result<ResultEnvelope> {
     let total_rows = safe.rows.len();
     let start = request.offset.min(total_rows);
