@@ -115,8 +115,16 @@ fn contains_limit_all(dialect: &MySqlDialect, sql: &str) -> bool {
     false
 }
 
+/// No MySQL, `--` só abre comentário quando seguido de espaço ou caractere de controle:
+/// `1--1` é a expressão `1 - -1`, e o que vem depois dela ainda é SQL.
 fn is_double_dash(bytes: &[u8], idx: usize) -> bool {
-    bytes[idx] == b'-' && idx + 1 < bytes.len() && bytes[idx + 1] == b'-'
+    if bytes[idx] != b'-' || idx + 1 >= bytes.len() || bytes[idx + 1] != b'-' {
+        return false;
+    }
+    let Some(&next) = bytes.get(idx + 2) else {
+        return true;
+    };
+    next.is_ascii_whitespace() || next.is_ascii_control()
 }
 
 fn is_block_comment_start(bytes: &[u8], idx: usize) -> bool {

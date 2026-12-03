@@ -87,6 +87,8 @@ fn blocks_mysql_executable_comments_and_session_override_hints() {
         "/*!50000 DROP TABLE orders */",
         "SELECT /*+ MAX_EXECUTION_TIME(0) */ * FROM orders LIMIT 10",
         "SELECT /*+ SET_VAR(max_execution_time=0) */ * FROM orders LIMIT 10",
+        "SELECT 1--1 /*!50000 UNION SELECT id FROM orders */",
+        "SELECT 1 --1 /*!50000 UNION SELECT id FROM orders */",
     ] {
         let err = QueryGuard::validate_readonly(sql, &policy, &ctx, None).unwrap_err();
         assert_eq!(
@@ -170,6 +172,7 @@ fn blocks_dml_ddl_dcl_dynamic_sql_and_admin_statements() {
         "START TRANSACTION",
         "HANDLER orders OPEN",
         "SHUTDOWN",
+        "DO SLEEP(5)",
         "SHOW GRANTS",
         "SHOW MASTER STATUS",
         "SHOW ENGINE INNODB STATUS",
@@ -192,6 +195,7 @@ fn blocks_locking_reads_and_file_exports() {
         "SELECT * FROM orders WHERE id = 1 FOR UPDATE",
         "SELECT * FROM orders WHERE id = 1 FOR SHARE",
         "SELECT * FROM orders WHERE id = 1 LOCK IN SHARE MODE",
+        "SELECT * FROM orders WHERE id = 1 FOR UPDATE NOWAIT",
         "SELECT * FROM orders WHERE id IN (SELECT order_id FROM order_items FOR UPDATE) LIMIT 5",
     ] {
         let err = QueryGuard::validate_readonly(locking_sql, &policy, &ctx, None).unwrap_err();
@@ -206,6 +210,8 @@ fn blocks_locking_reads_and_file_exports() {
         "SELECT * FROM users INTO OUTFILE '/tmp/users.csv'",
         "SELECT * FROM users INTO OUTFILE '/tmp/users.csv' FIELDS TERMINATED BY ','",
         "SELECT id FROM users INTO DUMPFILE '/tmp/users.bin'",
+        "SELECT id INTO @v FROM orders LIMIT 1",
+        "SELECT id FROM orders UNION SELECT id FROM t INTO OUTFILE '/tmp/x'",
     ] {
         let err = QueryGuard::validate_readonly(export_sql, &policy, &ctx, None).unwrap_err();
         assert_eq!(
@@ -247,6 +253,7 @@ fn blocks_explain_on_mutations_and_dangerous_functions() {
         "SELECT GET_LOCK('my_lock', 5)",
         "SELECT mysql.SLEEP(2)",
         "EXPLAIN ANALYZE SELECT SLEEP(3)",
+        "SELECT SLEEP (5)",
     ] {
         let err = QueryGuard::validate_readonly(dangerous, &policy, &ctx, None).unwrap_err();
         assert_eq!(
@@ -273,6 +280,8 @@ fn blocks_mysql_system_schema_and_show_metadata_bypasses() {
         "SHOW INDEX FROM mysql.user",
         "SHOW INDEX FROM user FROM mysql",
         "SHOW TABLE STATUS FROM mysql",
+        "SELECT * FROM `MySQL`.`User` LIMIT 1",
+        "SELECT 1 FROM dual WHERE EXISTS (SELECT 1 FROM mysql.user)",
     ] {
         let err = QueryGuard::validate_readonly(sys_sql, &policy, &ctx, None).unwrap_err();
         assert_eq!(
@@ -345,6 +354,16 @@ fn blocks_cte_shadowing_and_scope_leak_bypasses() {
         "CTE recursiva legítima sobre tabela permitida deveria passar"
     );
 
+    let multi_branch = QueryGuard::validate_readonly(
+        "WITH RECURSIVE r AS (SELECT id AS n FROM orders WHERE parent_id IS NULL UNION ALL SELECT n + 1 FROM r WHERE n < 3 UNION ALL SELECT n FROM r WHERE n = 1) SELECT * FROM r LIMIT 10",
+        &policy,
+        &ctx,
+        None,
+    )
+    .expect("CTE recursiva com vários ramos recursivos deveria passar");
+    assert_eq!(multi_branch.referenced_tables.len(), 1);
+    assert_eq!(multi_branch.referenced_tables[0].table, "orders");
+
     let err_not_allowed =
         QueryGuard::validate_readonly("SELECT id FROM customers LIMIT 5", &policy, &ctx, None)
             .unwrap_err();
@@ -412,6 +431,15 @@ fn enforces_and_injects_limit_including_window_functions() {
     let d_ver = QueryGuard::validate_readonly("SELECT VERSION()", &policy, &ctx, None)
         .expect("SELECT VERSION() deveria passar sem LIMIT");
     assert!(d_ver.limit_applied.is_none());
+
+    let d_u64_max = QueryGuard::validate_readonly(
+        "SELECT id FROM orders LIMIT 18446744073709551615",
+        &policy,
+        &ctx,
+        None,
+    )
+    .expect("LIMIT no teto de u64 deveria ser reduzido");
+    assert_eq!(d_u64_max.effective_sql, "SELECT id FROM orders LIMIT 200");
 
     policy.auto_limit = false;
     for strict_missing in [

@@ -180,11 +180,11 @@ impl Visitor for ScopeInspector {
             return ControlFlow::Break(err);
         }
 
-        // Em `WITH RECURSIVE cte AS (anchor UNION ALL recursive_part)`, o nome da CTE
-        // só passa a ser visível no ramo recursivo (`right`); na âncora (`left`), qualquer
-        // referência com o mesmo nome é tratada como tabela física.
+        // Em `WITH RECURSIVE cte AS (âncora UNION ALL ramo [UNION ALL ramo ...])` o MySQL exige
+        // a âncora primeiro e sem autorreferência; o nome da CTE só fica visível a partir do
+        // segundo ramo. Na âncora, o mesmo nome é tratado como tabela física (fail closed).
         let recursive_activation = match self.find_pending_recursive_in_parent(query_ptr) {
-            Some(cte_name) => recursive_right_branch_ptr(query.body.as_ref()).map(|target_ptr| {
+            Some(cte_name) => recursive_branch_entry_ptr(query.body.as_ref()).map(|target_ptr| {
                 RecursiveActivation {
                     target_ptr,
                     name_lower: cte_name,
@@ -272,19 +272,44 @@ fn collect_pending_ctes(query: &Query) -> Vec<PendingCte> {
     pending
 }
 
-fn recursive_right_branch_ptr(body: &SetExpr) -> Option<usize> {
-    let SetExpr::SetOperation { right, .. } = body else {
+fn recursive_branch_entry_ptr(body: &SetExpr) -> Option<usize> {
+    let mut leaves = Vec::new();
+    collect_set_leaves(body, &mut leaves);
+    if leaves.len() < 2 {
         return None;
-    };
-    set_expr_entry_ptr(right.as_ref())
+    }
+
+    for leaf in &leaves[1..] {
+        if let Some(entry_ptr) = leaf_entry_ptr(leaf) {
+            return Some(entry_ptr);
+        }
+    }
+    None
 }
 
-fn set_expr_entry_ptr(expr: &SetExpr) -> Option<usize> {
+fn collect_set_leaves<'a>(expr: &'a SetExpr, leaves: &mut Vec<&'a SetExpr>) {
     match expr {
+        SetExpr::SetOperation { left, right, .. } => {
+            collect_set_leaves(left.as_ref(), leaves);
+            collect_set_leaves(right.as_ref(), leaves);
+        }
+        SetExpr::Select(_)
+        | SetExpr::Query(_)
+        | SetExpr::Values(_)
+        | SetExpr::Table(_)
+        | SetExpr::Insert(_)
+        | SetExpr::Update(_)
+        | SetExpr::Delete(_)
+        | SetExpr::Merge(_) => leaves.push(expr),
+    }
+}
+
+fn leaf_entry_ptr(leaf: &SetExpr) -> Option<usize> {
+    match leaf {
         SetExpr::Select(select) => Some(ptr::from_ref(select.as_ref()) as usize),
         SetExpr::Query(query) => Some(ptr::from_ref(query.as_ref()) as usize),
-        SetExpr::SetOperation { left, .. } => set_expr_entry_ptr(left.as_ref()),
-        SetExpr::Values(_)
+        SetExpr::SetOperation { .. }
+        | SetExpr::Values(_)
         | SetExpr::Table(_)
         | SetExpr::Insert(_)
         | SetExpr::Update(_)
