@@ -6,6 +6,8 @@ mod parser;
 mod rewrite;
 mod rules;
 
+use std::fmt;
+
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -45,6 +47,28 @@ pub enum StatementCategory {
     DynamicSql,
     /// Comando não reconhecido (sempre bloqueado por padrão).
     Unknown,
+}
+
+impl fmt::Display for StatementCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Select => "select",
+            Self::Show => "show",
+            Self::Describe => "describe",
+            Self::Explain => "explain",
+            Self::Insert => "insert",
+            Self::Update => "update",
+            Self::Delete => "delete",
+            Self::Ddl => "ddl",
+            Self::Dcl => "dcl",
+            Self::Transaction => "transaction",
+            Self::SessionAdmin => "session_admin",
+            Self::Maintenance => "maintenance",
+            Self::DynamicSql => "dynamic_sql",
+            Self::Unknown => "unknown",
+        };
+        f.write_str(label)
+    }
 }
 
 /// Referência normalizada a uma tabela física detectada no AST.

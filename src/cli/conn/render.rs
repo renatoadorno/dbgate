@@ -3,7 +3,8 @@
 use owo_colors::OwoColorize;
 use serde::Serialize;
 
-use crate::core::error::{DbgateError, Result};
+use crate::cli::json::print_json;
+use crate::core::error::Result;
 use crate::core::model::{
     ConnectionAlias, ConnectionSummary, ConnectionTestReport, ConnectionView, Environment,
     OutputMode,
@@ -20,16 +21,6 @@ struct StatusMessage {
 #[derive(Debug, Serialize)]
 struct DefaultResponse {
     default_alias: Option<String>,
-}
-
-/// Serializa qualquer valor em JSON formatado na saída padrão.
-pub fn print_json<T: Serialize>(value: &T) -> Result<()> {
-    let serialized =
-        serde_json::to_string_pretty(value).map_err(|err| DbgateError::SerializationError {
-            details: err.to_string(),
-        })?;
-    println!("{serialized}");
-    Ok(())
 }
 
 /// Exibe mensagem de status de criação, atualização, importação ou remoção.

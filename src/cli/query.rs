@@ -3,6 +3,7 @@
 use clap::Args;
 use owo_colors::OwoColorize;
 
+use crate::cli::json::print_json;
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{ConnectionAlias, OutputMode, QueryResultSet, SecurityPolicy};
@@ -42,8 +43,9 @@ pub async fn execute<S: SecretStore>(
     };
 
     if args.dry_run {
-        let policy = resolve_dry_run_policy(alias.as_ref(), repo)?;
+        let (policy, fallback_warning) = resolve_dry_run_policy(alias.as_ref(), repo)?;
         let decision = QueryGuard::validate_readonly(&args.sql, &policy, ctx, args.limit)?;
+        let decision = with_warning(decision, fallback_warning);
         return render_guard_decision(&decision, output_mode);
     }
 
@@ -59,35 +61,47 @@ pub async fn execute<S: SecretStore>(
     render_result_set(&result_set, output_mode)
 }
 
+/// Só a ausência de conexão padrão cai na política readonly padrão: qualquer outra falha do
+/// cofre trocaria em silêncio as regras de tabela da conexão por uma política mais frouxa.
 fn resolve_dry_run_policy<S: SecretStore>(
     alias: Option<&ConnectionAlias>,
     repo: &ConnectionRepository<S>,
-) -> Result<SecurityPolicy> {
-    match alias {
-        Some(target) => Ok(repo.get(target)?.security),
-        None => match repo.resolve(None) {
-            Ok(config) => Ok(config.security),
-            Err(_) => Ok(SecurityPolicy::default_readonly()),
-        },
+) -> Result<(SecurityPolicy, Option<String>)> {
+    match repo.resolve(alias) {
+        Ok(config) => Ok((config.security, None)),
+        Err(DbgateError::NoDefaultConnection) => Ok((
+            SecurityPolicy::default_readonly(),
+            Some(
+                "Nenhuma conexão padrão definida: validado com a política readonly padrão, sem as regras de tabela de uma conexão."
+                    .to_string(),
+            ),
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+fn with_warning(decision: GuardDecision, warning: Option<String>) -> GuardDecision {
+    let Some(warning) = warning else {
+        return decision;
+    };
+    let mut warnings = decision.warnings;
+    warnings.push(warning);
+    GuardDecision {
+        warnings,
+        ..decision
     }
 }
 
 fn render_guard_decision(decision: &GuardDecision, mode: OutputMode) -> Result<()> {
     if mode == OutputMode::Json {
-        let serialized = serde_json::to_string_pretty(decision).map_err(|err| {
-            DbgateError::SerializationError {
-                details: err.to_string(),
-            }
-        })?;
-        println!("{serialized}");
-        return Ok(());
+        return print_json(decision);
     }
 
     println!(
         "{} Consulta aprovada pelo Query Guard (modo readonly).",
         "✓".green().bold()
     );
-    println!("  Categoria:      {:?}", decision.category);
+    println!("  Categoria:      {}", decision.category);
     println!("  SQL efetivo:    {}", decision.effective_sql.cyan());
     if !decision.referenced_tables.is_empty() {
         let mut names = Vec::with_capacity(decision.referenced_tables.len());
@@ -107,13 +121,7 @@ fn render_guard_decision(decision: &GuardDecision, mode: OutputMode) -> Result<(
 
 fn render_result_set(result: &QueryResultSet, mode: OutputMode) -> Result<()> {
     if mode == OutputMode::Json {
-        let serialized = serde_json::to_string_pretty(result).map_err(|err| {
-            DbgateError::SerializationError {
-                details: err.to_string(),
-            }
-        })?;
-        println!("{serialized}");
-        return Ok(());
+        return print_json(result);
     }
 
     for warning in &result.warnings {

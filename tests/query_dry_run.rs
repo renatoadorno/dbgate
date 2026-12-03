@@ -1,0 +1,71 @@
+use dbgate::cli::query::{self, QueryArgs};
+use dbgate::core::context::ExecutionContext;
+use dbgate::core::error::{DbgateError, ErrorCode, Result};
+use dbgate::core::model::OutputMode;
+use dbgate::secrets::{ConnectionRepository, InMemorySecretStore, SecretStore};
+use zeroize::Zeroizing;
+
+struct UnavailableStore;
+
+impl SecretStore for UnavailableStore {
+    fn check_health(&self) -> Result<()> {
+        Err(unavailable())
+    }
+
+    fn get(&self, _key: &str) -> Result<Option<Zeroizing<String>>> {
+        Err(unavailable())
+    }
+
+    fn set(&self, _key: &str, _value: &str) -> Result<()> {
+        Err(unavailable())
+    }
+
+    fn delete(&self, _key: &str) -> Result<()> {
+        Err(unavailable())
+    }
+}
+
+fn unavailable() -> DbgateError {
+    DbgateError::KeyringUnavailable {
+        details: "cofre bloqueado no teste".to_string(),
+    }
+}
+
+fn dry_run_args(sql: &str) -> QueryArgs {
+    QueryArgs {
+        sql: sql.to_string(),
+        connection: None,
+        limit: None,
+        dry_run: true,
+    }
+}
+
+#[tokio::test]
+async fn dry_run_without_default_connection_uses_readonly_policy() {
+    let repo = ConnectionRepository::new(InMemorySecretStore::new());
+
+    query::execute(
+        dry_run_args("SELECT id FROM orders"),
+        &repo,
+        &ExecutionContext::cli(),
+        OutputMode::Json,
+    )
+    .await
+    .expect("sem conexão padrão, o dry-run deveria validar com a política readonly padrão");
+}
+
+#[tokio::test]
+async fn dry_run_surfaces_vault_failure_instead_of_falling_back() {
+    let repo = ConnectionRepository::new(UnavailableStore);
+
+    let err = query::execute(
+        dry_run_args("SELECT id FROM orders"),
+        &repo,
+        &ExecutionContext::cli(),
+        OutputMode::Json,
+    )
+    .await
+    .expect_err("com o cofre indisponível, o dry-run não pode trocar a política em silêncio");
+
+    assert_eq!(err.code(), ErrorCode::KeyringUnavailable);
+}

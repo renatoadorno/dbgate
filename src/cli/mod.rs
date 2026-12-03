@@ -1,6 +1,7 @@
 //! Interface de linha de comando (`clap`) do binário `dbgate`.
 
 pub mod conn;
+mod json;
 pub mod query;
 
 use clap::{Parser, Subcommand};
