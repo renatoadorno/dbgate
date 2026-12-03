@@ -272,9 +272,15 @@ impl<S: SecretStore> ConnectionRepository<S> {
         self.save_index(&index)
     }
 
-    /// Atualiza uma conexão existente preservando `created_at`.
-    pub fn update(&self, config: ConnectionConfig) -> Result<()> {
+    /// Atualiza uma conexão existente preservando `created_at`; a conexão padrão só passa a
+    /// ser `prod` com a política de produção autorizada.
+    pub fn update(&self, config: ConnectionConfig, prod_policy: ProdDefaultPolicy) -> Result<()> {
         validate_connection(&config)?;
+
+        let mut index = self.load_index()?;
+        if index.default_alias.as_ref() == Some(&config.alias) {
+            ensure_prod_default_allowed(&config, prod_policy)?;
+        }
 
         let existing = self.get(&config.alias)?;
         let config = ConnectionConfig {
@@ -285,7 +291,6 @@ impl<S: SecretStore> ConnectionRepository<S> {
 
         self.save_connection(&config)?;
 
-        let mut index = self.load_index()?;
         if !contains_alias(&index.aliases, &config.alias) {
             insert_sorted_alias(&mut index.aliases, config.alias);
             self.save_index(&index)?;
@@ -540,7 +545,8 @@ mod tests {
             password: SecretString::new("rotated-pass"),
             ..loaded
         };
-        repo.update(edited).expect("deveria atualizar");
+        repo.update(edited, ProdDefaultPolicy::Deny)
+            .expect("deveria atualizar");
 
         let reloaded = repo.get(&alias).expect("deveria reler");
         assert_eq!(reloaded.port, 3307);

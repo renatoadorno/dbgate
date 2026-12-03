@@ -1,8 +1,69 @@
 use clap::Parser;
 use dbgate::cli::{Cli, Command, conn};
-use dbgate::core::error::ErrorCode;
+use dbgate::core::error::{ErrorCode, Result};
 use dbgate::core::model::{ConnectionAlias, Environment, HostDisplay, OutputMode, TlsMode};
-use dbgate::secrets::{ConnectionRepository, InMemorySecretStore};
+use dbgate::secrets::{ConnectionRepository, InMemorySecretStore, SecretStore};
+
+async fn run_conn<S: SecretStore>(repo: &ConnectionRepository<S>, args: &[&str]) -> Result<()> {
+    let mut argv = vec!["dbgate", "--json"];
+    argv.extend_from_slice(args);
+    let cli = Cli::try_parse_from(argv).expect("argumentos de teste deveriam ser válidos");
+    let Command::Conn(conn_args) = cli.command else {
+        panic!("esperado comando Conn");
+    };
+    conn::execute(conn_args, repo, OutputMode::Json).await
+}
+
+#[tokio::test]
+async fn editing_default_connection_to_prod_requires_opt_in() {
+    let repo = ConnectionRepository::new(InMemorySecretStore::new());
+    let main = ConnectionAlias::parse("main").expect("alias válido");
+    let side = ConnectionAlias::parse("side").expect("alias válido");
+    const ADD_DEV: [&str; 9] = [
+        "--host",
+        "127.0.0.1",
+        "--user",
+        "ro",
+        "--database",
+        "app",
+        "--env",
+        "dev",
+        "--allow-empty-password",
+    ];
+    let main_args = [&["conn", "add", "main", "--set-default"][..], &ADD_DEV].concat();
+    let side_args = [&["conn", "add", "side"][..], &ADD_DEV].concat();
+    for args in [main_args, side_args] {
+        run_conn(&repo, &args)
+            .await
+            .expect("deveria cadastrar a conexão dev");
+    }
+
+    let err = run_conn(&repo, &["conn", "edit", "main", "--env", "prod"])
+        .await
+        .expect_err("a conexão padrão não pode virar prod sem opt-in");
+    assert_eq!(err.code(), ErrorCode::ProdDefaultBlocked);
+    assert_eq!(repo.get(&main).unwrap().environment, Environment::Dev);
+
+    run_conn(
+        &repo,
+        &[
+            "conn",
+            "edit",
+            "main",
+            "--env",
+            "prod",
+            "--allow-prod-default",
+        ],
+    )
+    .await
+    .expect("com opt-in explícito a conexão padrão pode virar prod");
+    assert_eq!(repo.get(&main).unwrap().environment, Environment::Prod);
+
+    run_conn(&repo, &["conn", "edit", "side", "--env", "prod"])
+        .await
+        .expect("conexão que não é padrão pode virar prod sem opt-in");
+    assert_eq!(repo.get(&side).unwrap().environment, Environment::Prod);
+}
 
 #[tokio::test]
 async fn cli_conn_lifecycle_via_flags_and_in_memory_store() {

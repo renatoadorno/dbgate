@@ -286,6 +286,10 @@ pub struct EditArgs {
     #[arg(long, conflicts_with = "deny_tables")]
     pub clear_deny_tables: bool,
 
+    /// Autoriza explicitamente que a conexão padrão passe a ser `prod`.
+    #[arg(long)]
+    pub allow_prod_default: bool,
+
     /// Testa a conexão atualizada antes de salvar no cofre.
     #[arg(long)]
     pub test: bool,

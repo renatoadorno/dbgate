@@ -269,6 +269,7 @@ async fn handle_edit<S: SecretStore>(
     let alias = ConnectionAlias::parse(&args.alias)?;
     let existing = repo.get(&alias)?;
     let should_test = args.test;
+    let prod_policy = ProdDefaultPolicy::from_allow_flag(args.allow_prod_default);
 
     let updated = if args.has_direct_changes() {
         apply_edit_flags(existing, args)?
@@ -290,7 +291,7 @@ async fn handle_edit<S: SecretStore>(
         }
     }
 
-    repo.update(updated)?;
+    repo.update(updated, prod_policy)?;
     let message = format!("Conexão \"{alias}\" atualizada no cofre do sistema.");
     render_status("updated", &alias, message, None, output_mode)
 }

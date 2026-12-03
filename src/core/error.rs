@@ -341,9 +341,9 @@ impl DbgateError {
             Self::ConnectionAlreadyExists { alias } => Some(format!(
                 "Use `dbgate conn edit {alias}` para atualizar ou escolha outro apelido."
             )),
-            Self::ProdDefaultBlocked { alias } => Some(format!(
-                "Se tiver certeza, execute `dbgate conn default {alias} --allow-prod-default`."
-            )),
+            Self::ProdDefaultBlocked { .. } => {
+                Some("Se tiver certeza, repita o comando com `--allow-prod-default`.".to_string())
+            }
             Self::BlockedQueryTooLarge { max_bytes, .. } => Some(format!(
                 "Reduza o tamanho da consulta para no máximo {max_bytes} bytes ou divida em consultas menores."
             )),
