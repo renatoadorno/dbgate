@@ -66,3 +66,7 @@ GRANT SELECT ON app.* TO 'ops'@'%';
 GRANT PROCESS ON *.* TO 'ops'@'%';
 GRANT SELECT ON performance_schema.* TO 'ops'@'%';
 GRANT SELECT, EXECUTE ON sys.* TO 'ops'@'%';
+
+-- Só os testes usam o `rw`, para provocar espera por trava com duas transações.
+CREATE USER 'rw'@'%' IDENTIFIED BY 'rw-live-pass';
+GRANT SELECT, UPDATE ON app.* TO 'rw'@'%';

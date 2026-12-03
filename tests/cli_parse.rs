@@ -22,6 +22,12 @@ fn read_request(command: Command) -> (TargetArgs, ToolRequest) {
         Command::Explain(args) => args.into_parts(),
         Command::Summary(target) => (target, ToolRequest::DatabaseSummary),
         Command::Count(args) => args.into_parts(),
+        Command::Processlist(args) => args.into_parts(),
+        Command::SlowQueries(args) => args.into_parts(),
+        Command::Locks(target) => (target, ToolRequest::LockWaits),
+        Command::Fragmented(target) => (target, ToolRequest::FragmentedTables),
+        Command::UnusedIndexes(target) => (target, ToolRequest::UnusedIndexes),
+        Command::RedundantIndexes(target) => (target, ToolRequest::RedundantIndexes),
         other => panic!("subcomando sem pedido de leitura: {other:?}"),
     }
 }
@@ -101,6 +107,37 @@ fn data_commands_map_to_their_request() {
         panic!("json-schema deveria ser reconhecido");
     };
     assert_eq!(args.samples, 3, "padrão de amostras");
+}
+
+#[test]
+fn monitoring_commands_map_to_their_request() {
+    let (_, idle) = read_request(parse(&["processlist", "--all"]));
+    let (_, busy) = read_request(parse(&["processlist"]));
+    let (_, slow) = read_request(parse(&["slow-queries"]));
+    let (_, slow_top) = read_request(parse(&["slow-queries", "--limit", "3"]));
+    assert_eq!(idle, ToolRequest::ProcessList { include_idle: true });
+    assert_eq!(
+        busy,
+        ToolRequest::ProcessList {
+            include_idle: false
+        }
+    );
+    assert_eq!(slow, ToolRequest::SlowestQueries { limit: 10 });
+    assert_eq!(slow_top, ToolRequest::SlowestQueries { limit: 3 });
+
+    let mut diagnostics = Vec::new();
+    for name in ["locks", "fragmented", "unused-indexes", "redundant-indexes"] {
+        diagnostics.push(read_request(parse(&[name])).1);
+    }
+    assert_eq!(
+        diagnostics,
+        [
+            ToolRequest::LockWaits,
+            ToolRequest::FragmentedTables,
+            ToolRequest::UnusedIndexes,
+            ToolRequest::RedundantIndexes
+        ]
+    );
 }
 
 #[test]

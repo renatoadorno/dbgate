@@ -79,6 +79,24 @@ pub enum Command {
 
     /// Gera o JSON Schema de uma tabela com amostra redigida.
     JsonSchema(tools::JsonSchemaArgs),
+
+    /// Lista os processos do servidor com o SQL mascarado.
+    Processlist(tools::ProcessListArgs),
+
+    /// Mostra transações esperando por trava e quem as bloqueia.
+    Locks(tools::TargetArgs),
+
+    /// Lista as consultas do banco com a maior latência média.
+    SlowQueries(tools::SlowQueriesArgs),
+
+    /// Lista tabelas com espaço livre reaproveitável.
+    Fragmented(tools::TargetArgs),
+
+    /// Lista índices sem leitura desde o último restart do servidor.
+    UnusedIndexes(tools::TargetArgs),
+
+    /// Lista índices cobertos por outro índice.
+    RedundantIndexes(tools::TargetArgs),
 }
 
 /// Ponto de entrada principal da CLI.
@@ -110,6 +128,20 @@ pub async fn run() -> CliOutcome {
             Ok(gateway) => run_json_schema(&gateway, &ctx, args, output_mode).await,
             Err(err) => Err(err),
         },
+        Command::Processlist(args) => run_read(args.into_parts(), &ctx, output_mode).await,
+        Command::Locks(target) => {
+            run_read((target, ToolRequest::LockWaits), &ctx, output_mode).await
+        }
+        Command::SlowQueries(args) => run_read(args.into_parts(), &ctx, output_mode).await,
+        Command::Fragmented(target) => {
+            run_read((target, ToolRequest::FragmentedTables), &ctx, output_mode).await
+        }
+        Command::UnusedIndexes(target) => {
+            run_read((target, ToolRequest::UnusedIndexes), &ctx, output_mode).await
+        }
+        Command::RedundantIndexes(target) => {
+            run_read((target, ToolRequest::RedundantIndexes), &ctx, output_mode).await
+        }
     };
 
     CliOutcome {

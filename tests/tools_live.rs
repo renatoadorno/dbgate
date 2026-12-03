@@ -1,6 +1,9 @@
 //! Ferramentas de leitura pelo `Gateway` completo (cofre em memória, MySQL real, Output
 //! Engine). Rodam só com `cargo test --test tools_live -- --ignored` e as variáveis
-//! `DBGATE_LIVE_*` (o usuário `ops` do seed vem de `DBGATE_LIVE_OPS_USER`/`_PASSWORD`).
+//! `DBGATE_LIVE_*`; os usuários `ops` e `rw` do seed vêm de `DBGATE_LIVE_OPS_USER`/`_PASSWORD`
+//! e `DBGATE_LIVE_RW_USER`/`_PASSWORD`.
+
+use std::time::Duration;
 
 use dbgate::core::context::ExecutionContext;
 use dbgate::core::error::{ErrorCode, Result};
@@ -13,6 +16,8 @@ use dbgate::output::ResultEnvelope;
 use dbgate::output::spill::{CacheLimits, ResultCache};
 use dbgate::secrets::{ConnectionRepository, InMemorySecretStore};
 use serde_json::{Value, json};
+use sqlx::Connection;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use tempfile::TempDir;
 
 fn env(name: &str) -> String {
@@ -68,6 +73,13 @@ impl Live {
         Self::new(config_for("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD"))
     }
 
+    fn ops() -> Self {
+        Self::new(config_for(
+            "DBGATE_LIVE_OPS_USER",
+            "DBGATE_LIVE_OPS_PASSWORD",
+        ))
+    }
+
     async fn run(&self, request: ToolRequest) -> Result<ResultEnvelope> {
         let delivered = self
             .gateway
@@ -78,6 +90,29 @@ impl Live {
     }
 }
 
+/// Conexão fora do dbgate, para simular outra sessão do servidor.
+async fn raw_connection(user_var: &str, password_var: &str) -> MySqlConnection {
+    let options = MySqlConnectOptions::new()
+        .host(&env("DBGATE_LIVE_HOST"))
+        .port(env("DBGATE_LIVE_PORT").parse().expect("porta numérica"))
+        .username(&env(user_var))
+        .password(&env(password_var))
+        .database(&env("DBGATE_LIVE_DATABASE"));
+    MySqlConnection::connect_with(&options)
+        .await
+        .expect("conexão direta ao MySQL de teste")
+}
+
+fn texts(values: &[Value]) -> Vec<&str> {
+    let mut found = Vec::new();
+    for value in values {
+        if let Some(text) = value.as_str() {
+            found.push(text);
+        }
+    }
+    found
+}
+
 fn column_names(envelope: &ResultEnvelope) -> Vec<&str> {
     let mut names = Vec::new();
     for column in &envelope.columns {
@@ -86,7 +121,11 @@ fn column_names(envelope: &ResultEnvelope) -> Vec<&str> {
     names
 }
 
+/// Resultado vazio não traz colunas: as colunas vêm da primeira linha lida.
 fn column(envelope: &ResultEnvelope, name: &str) -> Vec<Value> {
+    if envelope.rows.is_empty() {
+        return Vec::new();
+    }
     let Some(idx) = envelope.columns.iter().position(|col| col.name == name) else {
         panic!("coluna {name} ausente: {:?}", column_names(envelope));
     };
@@ -384,4 +423,182 @@ async fn relations_show_both_directions_without_denied_tables() {
     );
     assert_eq!(cell(&orders, outgoing, "on_update"), &json!("CASCADE"));
     assert_eq!(cell(&orders, outgoing, "on_delete"), &json!("RESTRICT"));
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn processlist_shows_other_sessions_with_masked_sql() {
+    let mut other = raw_connection("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD").await;
+    let sleeping = tokio::spawn(async move {
+        sqlx::query("SELECT SLEEP(2) AS waited, 'cartão 4111 1111 1111 1111' AS note")
+            .fetch_all(&mut other)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let processes = Live::ops()
+        .run(ToolRequest::ProcessList {
+            include_idle: false,
+        })
+        .await
+        .expect("processlist");
+    sleeping
+        .await
+        .expect("tarefa da outra sessão")
+        .expect("SLEEP na outra sessão");
+
+    let info = column(&processes, "info");
+    let queries = texts(&info);
+    let mut masked = false;
+    for query in &queries {
+        assert!(!query.contains("4111"), "literal vazou: {query}");
+        masked |= query.contains("SLEEP(?)");
+    }
+    assert!(masked, "a consulta da outra sessão sumiu: {queries:?}");
+    assert!(
+        !column(&processes, "command").contains(&json!("Sleep")),
+        "conexões ociosas ficam de fora sem `include_idle`"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn lock_waits_show_who_blocks_whom_with_masked_sql() {
+    let mut holder = raw_connection("DBGATE_LIVE_RW_USER", "DBGATE_LIVE_RW_PASSWORD").await;
+    let mut holding = holder.begin().await.expect("transação que segura a trava");
+    sqlx::query("UPDATE orders SET total = total WHERE id = 10")
+        .execute(&mut *holding)
+        .await
+        .expect("trava na linha 10");
+
+    let mut waiter = raw_connection("DBGATE_LIVE_RW_USER", "DBGATE_LIVE_RW_PASSWORD").await;
+    let waiting = tokio::spawn(async move {
+        let mut tx = waiter.begin().await?;
+        sqlx::query("UPDATE orders SET note = 'cartão 4111 1111 1111 1111' WHERE id = 10")
+            .execute(&mut *tx)
+            .await?;
+        tx.rollback().await
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let waits = Live::ops().run(ToolRequest::LockWaits).await;
+    holding.rollback().await.expect("libera a trava");
+    waiting
+        .await
+        .expect("tarefa da transação em espera")
+        .expect("UPDATE em espera conclui depois da liberação");
+    let waits = waits.expect("esperas por trava");
+
+    assert_eq!(waits.returned_rows, 1, "{:?}", waits.rows);
+    assert_eq!(column(&waits, "locked_table"), [json!("orders")]);
+    let waiting_query = column(&waits, "waiting_query");
+    let Some(query) = waiting_query[0].as_str() else {
+        panic!("a consulta em espera deveria aparecer: {waiting_query:?}");
+    };
+    assert!(query.starts_with("UPDATE orders SET note = ?"), "{query}");
+    assert!(!query.contains("4111"), "literal vazou: {query}");
+    assert!(column(&waits, "blocking_thread")[0].is_number());
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn slowest_queries_need_statement_stats_and_come_normalized() {
+    // Prepared statements (o caminho do sqlx) não geram digest: a consulta vai em texto.
+    let mut app = raw_connection("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD").await;
+    sqlx::raw_sql("SELECT * FROM customers WHERE email = 'ana@example.com'")
+        .execute(&mut app)
+        .await
+        .expect("consulta que entra nas estatísticas");
+
+    let ops = Live::ops();
+    let slow = ops
+        .run(ToolRequest::SlowestQueries { limit: 50 })
+        .await
+        .expect("consultas lentas");
+    let zero = ops
+        .run(ToolRequest::SlowestQueries { limit: 0 })
+        .await
+        .expect_err("limite zero");
+    let without_access = Live::reader()
+        .run(ToolRequest::SlowestQueries { limit: 5 })
+        .await
+        .expect_err("`ro` não lê `sys` nem `performance_schema`");
+
+    assert_eq!(
+        column_names(&slow),
+        [
+            "query",
+            "db",
+            "exec_count",
+            "total_ms",
+            "avg_ms",
+            "max_ms",
+            "rows_examined_avg",
+            "rows_sent_avg",
+            "full_scan"
+        ]
+    );
+    let digests = column(&slow, "query");
+    let queries = texts(&digests);
+    let mut seen = false;
+    for query in &queries {
+        assert!(!query.contains("ana@example.com"), "literal vazou: {query}");
+        seen |= query.contains("customers");
+    }
+    assert!(seen, "a consulta em `customers` não apareceu: {queries:?}");
+    for db in column(&slow, "db") {
+        assert_eq!(db, json!("app"));
+    }
+    assert_eq!(zero.code(), ErrorCode::InvalidInput);
+    assert_eq!(without_access.code(), ErrorCode::SourceUnavailable);
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn maintenance_diagnostics_find_redundant_and_unused_indexes() {
+    let ops = Live::ops();
+
+    let redundant = ops
+        .run(ToolRequest::RedundantIndexes)
+        .await
+        .expect("índices redundantes");
+    let unused = ops
+        .run(ToolRequest::UnusedIndexes)
+        .await
+        .expect("índices sem uso");
+    let fragmented = ops
+        .run(ToolRequest::FragmentedTables)
+        .await
+        .expect("fragmentação");
+
+    let covered = row_where(&redundant, "redundant_index_name", "idx_customers_status");
+    assert_eq!(
+        cell(&redundant, covered, "dominant_index_name"),
+        &json!("idx_customers_status_created")
+    );
+    for table in column(&unused, "table_name") {
+        assert_ne!(
+            table,
+            json!("vault_secrets"),
+            "tabela negada no diagnóstico"
+        );
+    }
+    let (mut restart_warning, mut omitted_warning) = (false, false);
+    for warning in &unused.warnings {
+        restart_warning |= warning.contains("restart");
+        omitted_warning |= warning.contains("fora da política");
+    }
+    assert!(restart_warning, "{:?}", unused.warnings);
+    assert!(
+        omitted_warning,
+        "o índice de `vault_secrets` sai com aviso: {:?}",
+        unused.warnings
+    );
+    for table in column(&fragmented, "table_name") {
+        assert_ne!(
+            table,
+            json!("vault_secrets"),
+            "tabela negada no diagnóstico"
+        );
+    }
 }

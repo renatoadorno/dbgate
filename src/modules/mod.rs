@@ -7,6 +7,8 @@
 pub mod data;
 pub mod database;
 pub mod inspection;
+pub mod maintenance;
+pub mod monitoring;
 pub mod rows;
 mod session;
 
@@ -73,6 +75,24 @@ pub enum ToolRequest {
         /// Usa as estatísticas do catálogo em vez de `COUNT(*)`.
         estimate: bool,
     },
+    /// Processos do servidor com o SQL mascarado.
+    ProcessList {
+        /// Inclui conexões ociosas (`Sleep`).
+        include_idle: bool,
+    },
+    /// Transações esperando por trava e quem as bloqueia.
+    LockWaits,
+    /// Consultas do banco com a maior latência média.
+    SlowestQueries {
+        /// Quantas consultas listar, limitado por `max_rows`.
+        limit: u64,
+    },
+    /// Tabelas com espaço livre reaproveitável.
+    FragmentedTables,
+    /// Índices sem leitura desde o último restart.
+    UnusedIndexes,
+    /// Índices cobertos por outro índice.
+    RedundantIndexes,
 }
 
 /// JSON Schema de uma tabela com a amostra já protegida pelo Output Engine.
@@ -196,5 +216,13 @@ async fn dispatch(session: &Session<'_>, request: &ToolRequest) -> Result<QueryR
         ToolRequest::CountRecords { table, estimate } => {
             data::count_records(session, table, *estimate).await
         }
+        ToolRequest::ProcessList { include_idle } => {
+            monitoring::process_list(session, *include_idle).await
+        }
+        ToolRequest::LockWaits => monitoring::lock_waits(session).await,
+        ToolRequest::SlowestQueries { limit } => monitoring::slowest_queries(session, *limit).await,
+        ToolRequest::FragmentedTables => maintenance::fragmented_tables(session).await,
+        ToolRequest::UnusedIndexes => maintenance::unused_indexes(session).await,
+        ToolRequest::RedundantIndexes => maintenance::redundant_indexes(session).await,
     }
 }

@@ -135,6 +135,50 @@ impl ExplainArgs {
     }
 }
 
+/// Argumentos de `dbgate processlist`.
+#[derive(Debug, Args)]
+pub struct ProcessListArgs {
+    /// Conexão e formato.
+    #[command(flatten)]
+    pub target: TargetArgs,
+
+    /// Inclui as conexões ociosas (`Sleep`).
+    #[arg(long)]
+    pub all: bool,
+}
+
+impl ProcessListArgs {
+    /// Separa o pedido da conexão e do formato.
+    pub fn into_parts(self) -> (TargetArgs, ToolRequest) {
+        let request = ToolRequest::ProcessList {
+            include_idle: self.all,
+        };
+        (self.target, request)
+    }
+}
+
+/// Argumentos de `dbgate slow-queries`.
+#[derive(Debug, Args)]
+pub struct SlowQueriesArgs {
+    /// Conexão e formato.
+    #[command(flatten)]
+    pub target: TargetArgs,
+
+    /// Quantas consultas listar (teto `max_rows` da conexão).
+    #[arg(long, default_value_t = 10)]
+    pub limit: u64,
+}
+
+impl SlowQueriesArgs {
+    /// Separa o pedido da conexão e do formato.
+    pub fn into_parts(self) -> (TargetArgs, ToolRequest) {
+        (
+            self.target,
+            ToolRequest::SlowestQueries { limit: self.limit },
+        )
+    }
+}
+
 /// Argumentos de `dbgate json-schema`.
 #[derive(Debug, Args)]
 pub struct JsonSchemaArgs {

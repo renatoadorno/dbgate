@@ -1,0 +1,95 @@
+//! Monitoramento em tempo real: processos, esperas por trava e consultas mais lentas.
+//!
+//! O SQL de outras sessões sai com os literais trocados por `?`: ele pode carregar senhas e
+//! documentos que a redação por coluna não enxerga.
+
+use crate::core::error::{DbgateError, Result};
+use crate::core::model::QueryResultSet;
+use crate::db::catalog::CatalogQuery;
+use crate::modules::Session;
+use crate::modules::rows::mask_sql_columns;
+
+/// Processos do servidor, do mais antigo ao mais recente, sem a própria conexão.
+pub async fn process_list(session: &Session<'_>, include_idle: bool) -> Result<QueryResultSet> {
+    const PERFORMANCE_SCHEMA: &str = "SELECT ID AS id, USER AS `user`, HOST AS host, DB AS db, \
+         COMMAND AS command, TIME AS time_s, STATE AS state, INFO AS info \
+         FROM performance_schema.processlist \
+         WHERE ID <> CONNECTION_ID() AND (? = 1 OR COMMAND <> 'Sleep') ORDER BY TIME DESC";
+    const INFORMATION_SCHEMA: &str = "SELECT ID AS id, USER AS `user`, HOST AS host, DB AS db, \
+         COMMAND AS command, TIME AS time_s, STATE AS state, INFO AS info \
+         FROM information_schema.PROCESSLIST \
+         WHERE ID <> CONNECTION_ID() AND (? = 1 OR COMMAND <> 'Sleep') ORDER BY TIME DESC";
+
+    let idle = u64::from(include_idle);
+    let sources = [
+        CatalogQuery::new(PERFORMANCE_SCHEMA).bind_uint(idle),
+        CatalogQuery::new(INFORMATION_SCHEMA).bind_uint(idle),
+    ];
+    let result = session.first_available(&sources).await?;
+    Ok(mask_sql_columns(result, &["info"]))
+}
+
+/// Transações esperando por trava e quem as bloqueia.
+pub async fn lock_waits(session: &Session<'_>) -> Result<QueryResultSet> {
+    const MYSQL_80: &str = "SELECT r.trx_mysql_thread_id AS waiting_thread, \
+         TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()) AS wait_s, \
+         r.trx_query AS waiting_query, l.OBJECT_NAME AS locked_table, \
+         l.INDEX_NAME AS locked_index, l.LOCK_MODE AS lock_mode, \
+         b.trx_mysql_thread_id AS blocking_thread, b.trx_query AS blocking_query \
+         FROM performance_schema.data_lock_waits w \
+         JOIN information_schema.INNODB_TRX r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID \
+         JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID \
+         JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+         ORDER BY wait_s DESC";
+    const MYSQL_57: &str = "SELECT r.trx_mysql_thread_id AS waiting_thread, \
+         TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()) AS wait_s, \
+         r.trx_query AS waiting_query, l.lock_table AS locked_table, \
+         l.lock_index AS locked_index, l.lock_mode AS lock_mode, \
+         b.trx_mysql_thread_id AS blocking_thread, b.trx_query AS blocking_query \
+         FROM information_schema.INNODB_LOCK_WAITS w \
+         JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id \
+         JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id \
+         JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id \
+         ORDER BY wait_s DESC";
+
+    let sources = [CatalogQuery::new(MYSQL_80), CatalogQuery::new(MYSQL_57)];
+    let result = session.first_available(&sources).await?;
+    Ok(mask_sql_columns(
+        result,
+        &["waiting_query", "blocking_query"],
+    ))
+}
+
+/// Formatos normalizados das consultas mais lentas do banco, pela latência média.
+pub async fn slowest_queries(session: &Session<'_>, limit: u64) -> Result<QueryResultSet> {
+    const SYS: &str = "SELECT query, db, exec_count, \
+         ROUND(total_latency / 1e9, 3) AS total_ms, ROUND(avg_latency / 1e9, 3) AS avg_ms, \
+         ROUND(max_latency / 1e9, 3) AS max_ms, \
+         CAST(rows_examined_avg AS UNSIGNED) AS rows_examined_avg, \
+         CAST(rows_sent_avg AS UNSIGNED) AS rows_sent_avg, full_scan \
+         FROM sys.x$statement_analysis WHERE db = DATABASE() \
+         ORDER BY avg_latency DESC LIMIT ?";
+    const PERFORMANCE_SCHEMA: &str = "SELECT DIGEST_TEXT AS query, SCHEMA_NAME AS db, \
+         COUNT_STAR AS exec_count, ROUND(SUM_TIMER_WAIT / 1e9, 3) AS total_ms, \
+         ROUND(AVG_TIMER_WAIT / 1e9, 3) AS avg_ms, ROUND(MAX_TIMER_WAIT / 1e9, 3) AS max_ms, \
+         CAST(ROUND(SUM_ROWS_EXAMINED / NULLIF(COUNT_STAR, 0)) AS UNSIGNED) AS rows_examined_avg, \
+         CAST(ROUND(SUM_ROWS_SENT / NULLIF(COUNT_STAR, 0)) AS UNSIGNED) AS rows_sent_avg, \
+         IF(SUM_NO_INDEX_USED > 0 OR SUM_NO_GOOD_INDEX_USED > 0, '*', '') AS full_scan \
+         FROM performance_schema.events_statements_summary_by_digest \
+         WHERE SCHEMA_NAME = DATABASE() AND DIGEST_TEXT IS NOT NULL \
+         ORDER BY AVG_TIMER_WAIT DESC LIMIT ?";
+
+    if limit == 0 {
+        return Err(DbgateError::invalid_input(
+            "O limite de consultas lentas deve ser maior que zero.",
+            None::<String>,
+        ));
+    }
+    let limit = limit.min(session.config().security.max_rows);
+    let sources = [
+        CatalogQuery::new(SYS).bind_uint(limit),
+        CatalogQuery::new(PERFORMANCE_SCHEMA).bind_uint(limit),
+    ];
+    let result = session.first_available(&sources).await?;
+    Ok(mask_sql_columns(result, &["query"]))
+}
