@@ -34,6 +34,12 @@ impl SecretString {
     }
 }
 
+impl From<Zeroizing<String>> for SecretString {
+    fn from(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+}
+
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
@@ -92,6 +98,14 @@ impl ConnectionAlias {
         }
 
         Ok(Self(alias))
+    }
+
+    /// Valida um apelido opcional vindo de flag ou argumento da CLI.
+    pub fn parse_optional(input: Option<String>) -> Result<Option<Self>> {
+        let Some(input) = input else {
+            return Ok(None);
+        };
+        Ok(Some(Self::parse(input)?))
     }
 
     /// Retorna a representação textual do apelido.

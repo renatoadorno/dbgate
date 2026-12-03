@@ -300,6 +300,18 @@ impl<S: SecretStore> ConnectionRepository<S> {
         Ok(())
     }
 
+    /// Falha se o apelido já está no índice ou no cofre, mesmo com a entrada ilegível.
+    pub fn ensure_alias_available(&self, alias: &ConnectionAlias) -> Result<()> {
+        let index = self.load_index()?;
+        let in_index = contains_alias(&index.aliases, alias);
+        if in_index || self.store.get(&connection_key(alias))?.is_some() {
+            return Err(DbgateError::ConnectionAlreadyExists {
+                alias: alias.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// Lê uma conexão completa do cofre pelo apelido.
     pub fn get(&self, alias: &ConnectionAlias) -> Result<ConnectionConfig> {
         let Some(payload) = self.store.get(&connection_key(alias))? else {

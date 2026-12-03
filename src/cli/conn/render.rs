@@ -10,12 +10,25 @@ use crate::core::model::{
     Environment, OutputMode, UnreadableConnection,
 };
 
+/// Operação concluída sobre uma conexão do cofre.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusKind {
+    /// Conexão cadastrada.
+    Created,
+    /// Conexão importada de uma URI.
+    Imported,
+    /// Conexão editada.
+    Updated,
+    /// Conexão removida.
+    Removed,
+}
+
 #[derive(Debug, Serialize)]
 struct StatusMessage {
-    status: &'static str,
+    status: StatusKind,
     message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    alias: Option<String>,
+    alias: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -25,7 +38,7 @@ struct DefaultResponse {
 
 /// Exibe mensagem de status de criação, atualização, importação ou remoção.
 pub fn render_status(
-    status: &'static str,
+    status: StatusKind,
     alias: &ConnectionAlias,
     message: String,
     note: Option<&str>,
@@ -35,7 +48,7 @@ pub fn render_status(
         OutputMode::Json => print_json(&StatusMessage {
             status,
             message,
-            alias: Some(alias.to_string()),
+            alias: alias.to_string(),
         }),
         OutputMode::Human => {
             println!("{} {message}", "✓".green().bold());
@@ -140,10 +153,7 @@ pub fn render_show(view: &ConnectionView, mode: OutputMode) -> Result<()> {
     println!("  Endereço:            {}:{}", view.host, view.port);
     println!("  Banco:               {}", view.database);
     println!("  Usuário:             {}", view.user);
-    println!(
-        "  Senha:               {}",
-        format_password_state(view.has_password)
-    );
+    println!("  Senha:               {}", format_password_state(view));
     println!("  Codificação:         {}", view.charset);
     println!("  TLS:                 {}", view.tls_mode);
     if let Some(ca) = &view.ca_cert_path {
@@ -207,6 +217,8 @@ pub fn render_test_report(report: &ConnectionTestReport, mode: OutputMode) -> Re
 
 /// Renderiza o relatório de teste em formato humano no terminal.
 pub fn render_test_report_human(report: &ConnectionTestReport) {
+    const UNAVAILABLE_LABEL: &str = "indisponível";
+
     println!(
         "{} Conexão {} validada em {} ms.",
         "✓".green().bold(),
@@ -222,14 +234,18 @@ pub fn render_test_report_human(report: &ConnectionTestReport) {
     println!("  Usuário autenticado: {}", report.current_user);
     println!("  Modo TLS:            {}", report.tls_mode);
     println!("  TLS efetivo:         {}", format_tls_negotiated(report));
-    println!(
-        "  performance_schema:  {}",
-        format_availability(report.performance_schema_enabled, "ativo")
-    );
-    println!(
-        "  Schema sys:          {}",
-        format_availability(report.sys_schema_accessible, "acessível")
-    );
+    let performance_schema = if report.performance_schema_enabled {
+        "ativo".green().to_string()
+    } else {
+        UNAVAILABLE_LABEL.yellow().to_string()
+    };
+    let sys_schema = if report.sys_schema_accessible {
+        "acessível".green().to_string()
+    } else {
+        UNAVAILABLE_LABEL.yellow().to_string()
+    };
+    println!("  performance_schema:  {performance_schema}");
+    println!("  Schema sys:          {sys_schema}");
 
     if !report.grants.is_empty() {
         println!("  Privilégios:");
@@ -267,8 +283,8 @@ pub fn render_default(
     Ok(())
 }
 
-fn format_password_state(has_password: bool) -> String {
-    if has_password {
+fn format_password_state(view: &ConnectionView) -> String {
+    if view.has_password {
         "[armazenada no cofre]".green().to_string()
     } else {
         "(vazia)".yellow().to_string()
@@ -279,14 +295,6 @@ fn format_tls_negotiated(report: &ConnectionTestReport) -> String {
     match &report.tls_cipher {
         Some(cipher) => format!("ativo ({cipher})").green().to_string(),
         None => "inativo (sem criptografia)".yellow().to_string(),
-    }
-}
-
-fn format_availability(available: bool, ok_label: &str) -> String {
-    if available {
-        ok_label.green().to_string()
-    } else {
-        "indisponível".yellow().to_string()
     }
 }
 

@@ -4,9 +4,8 @@ use inquire::{Confirm, CustomType, Select, Text};
 use owo_colors::OwoColorize;
 
 use crate::cli::conn::args::AddArgs;
-use crate::cli::conn::input::{build_pool_config, map_inquire_error, prompt_masked_secret};
+use crate::cli::conn::input::{map_inquire_error, prompt_masked_secret};
 use crate::cli::conn::render::render_test_report_human;
-use crate::core::constants::DEFAULT_MYSQL_PORT;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{
     ConnectionAlias, ConnectionConfig, ConnectionDraft, DatabaseName, DbUser, DefaultAssignment,
@@ -54,23 +53,27 @@ pub async fn run_add_wizard<S: SecretStore>(
         user: network.user,
         password: network.password,
         database: network.database,
-        charset: args.charset,
+        charset: Some(args.charset),
         tls_mode: Some(tls_mode),
         ca_cert_path,
-        pool: build_pool_config(
-            args.max_connections,
-            args.connect_timeout_ms,
-            args.query_timeout_ms,
-        ),
+        pool: args.pool.to_config(),
     });
 
-    maybe_test_before_save(&config, args.test).await?;
-    let assignment = prompt_default_assignment(
-        config.environment,
-        args.set_default,
-        ProdDefaultPolicy::from_allow_flag(args.allow_prod_default),
-        repo,
-    )?;
+    let should_test = args.test
+        || confirm(
+            "Testar a conexão antes de salvar no cofre?",
+            DefaultAnswer::Yes,
+        )?;
+    if should_test {
+        test_before_save(&config).await?;
+    }
+
+    let assignment = match args.default.assignment() {
+        DefaultAssignment::SetAsDefault(policy) => DefaultAssignment::SetAsDefault(policy),
+        DefaultAssignment::KeepCurrent => {
+            prompt_default_assignment(config.environment, args.default.prod_policy(), repo)?
+        }
+    };
 
     Ok((config, assignment))
 }
@@ -119,12 +122,7 @@ fn prompt_identity<S: SecretStore>(
             ConnectionAlias::parse(text)?
         }
     };
-
-    if repo.get(&alias).is_ok() {
-        return Err(DbgateError::ConnectionAlreadyExists {
-            alias: alias.to_string(),
-        });
-    }
+    repo.ensure_alias_available(&alias)?;
 
     let default_name = args.display_name.as_deref().unwrap_or(alias.as_str());
     let display_name = prompt_text("Nome amigável:", default_name)?;
@@ -147,17 +145,17 @@ fn prompt_identity<S: SecretStore>(
 
 fn prompt_network(args: &AddArgs) -> Result<NetworkInput> {
     let host = Host::parse(prompt_text("Endereço (host):", "127.0.0.1")?)?;
-    let port = prompt_port(args.port.unwrap_or(DEFAULT_MYSQL_PORT))?;
+    let port = prompt_port(args.port)?;
     let database = DatabaseName::parse(prompt_text("Banco de dados:", "")?)?;
     let user = DbUser::parse(prompt_text("Usuário:", "")?)?;
-    let secret = prompt_masked_secret("Senha:")?;
+    let password = SecretString::from(prompt_masked_secret("Senha:")?);
 
     Ok(NetworkInput {
         host,
         port,
         database,
         user,
-        password: SecretString::new(secret.as_str()),
+        password,
     })
 }
 
@@ -183,20 +181,7 @@ fn prompt_tls(
     Ok((tls_mode, ca_cert))
 }
 
-async fn maybe_test_before_save(config: &ConnectionConfig, force_test: bool) -> Result<()> {
-    let should_test = if force_test {
-        true
-    } else {
-        Confirm::new("Testar a conexão antes de salvar no cofre?")
-            .with_default(true)
-            .prompt()
-            .map_err(map_inquire_error)?
-    };
-
-    if !should_test {
-        return Ok(());
-    }
-
+async fn test_before_save(config: &ConnectionConfig) -> Result<()> {
     println!("{}", "Testando conectividade com o MySQL...".dimmed());
     match diagnostics::test_connection(config).await {
         Ok(report) => {
@@ -205,11 +190,10 @@ async fn maybe_test_before_save(config: &ConnectionConfig, force_test: bool) -> 
         }
         Err(err) => {
             eprintln!("{} {err}", "✗".red().bold());
-            let save_anyway = Confirm::new("O teste falhou. Salvar a conexão mesmo assim?")
-                .with_default(false)
-                .prompt()
-                .map_err(map_inquire_error)?;
-            if save_anyway {
+            if confirm(
+                "O teste falhou. Salvar a conexão mesmo assim?",
+                DefaultAnswer::No,
+            )? {
                 Ok(())
             } else {
                 Err(DbgateError::InteractiveCancelled)
@@ -220,14 +204,9 @@ async fn maybe_test_before_save(config: &ConnectionConfig, force_test: bool) -> 
 
 fn prompt_default_assignment<S: SecretStore>(
     environment: Environment,
-    force_default: bool,
     prod_policy: ProdDefaultPolicy,
     repo: &ConnectionRepository<S>,
 ) -> Result<DefaultAssignment> {
-    if force_default {
-        return Ok(DefaultAssignment::SetAsDefault(prod_policy));
-    }
-
     if environment == Environment::Prod {
         println!(
             "{}",
@@ -236,16 +215,33 @@ fn prompt_default_assignment<S: SecretStore>(
         return Ok(DefaultAssignment::KeepCurrent);
     }
 
-    let should_set = Confirm::new("Definir como conexão padrão?")
-        .with_default(repo.default_alias()?.is_none())
-        .prompt()
-        .map_err(map_inquire_error)?;
-
-    if should_set {
+    let suggestion = if repo.default_alias()?.is_none() {
+        DefaultAnswer::Yes
+    } else {
+        DefaultAnswer::No
+    };
+    if confirm("Definir como conexão padrão?", suggestion)? {
         Ok(DefaultAssignment::SetAsDefault(prod_policy))
     } else {
         Ok(DefaultAssignment::KeepCurrent)
     }
+}
+
+#[derive(Clone, Copy)]
+enum DefaultAnswer {
+    Yes,
+    No,
+}
+
+fn confirm(question: &str, default_answer: DefaultAnswer) -> Result<bool> {
+    let default_answer = match default_answer {
+        DefaultAnswer::Yes => true,
+        DefaultAnswer::No => false,
+    };
+    Confirm::new(question)
+        .with_default(default_answer)
+        .prompt()
+        .map_err(map_inquire_error)
 }
 
 fn prompt_text(label: &str, default_value: &str) -> Result<String> {
@@ -284,17 +280,10 @@ fn prompt_tls_select(current: TlsMode) -> Result<TlsMode> {
 }
 
 fn prompt_optional_password_rotation(current: SecretString) -> Result<SecretString> {
-    let rotate = Confirm::new("Deseja alterar a senha?")
-        .with_default(false)
-        .prompt()
-        .map_err(map_inquire_error)?;
-
-    if !rotate {
+    if !confirm("Deseja alterar a senha?", DefaultAnswer::No)? {
         return Ok(current);
     }
-
-    let secret = prompt_masked_secret("Nova senha:")?;
-    Ok(SecretString::new(secret.as_str()))
+    Ok(SecretString::from(prompt_masked_secret("Nova senha:")?))
 }
 
 fn find_index<T: PartialEq>(items: &[T], target: &T) -> usize {

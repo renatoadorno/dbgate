@@ -2,7 +2,11 @@
 
 use clap::{Args, Subcommand};
 
-use crate::core::model::{Environment, TlsMode};
+use crate::core::constants::{
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MYSQL_CHARSET, DEFAULT_MYSQL_PORT,
+    DEFAULT_QUERY_TIMEOUT_MS,
+};
+use crate::core::model::{DefaultAssignment, Environment, PoolConfig, ProdDefaultPolicy, TlsMode};
 
 /// Argumentos do comando `dbgate conn`.
 #[derive(Debug, Args)]
@@ -62,9 +66,9 @@ pub struct AddArgs {
     #[arg(long)]
     pub host: Option<String>,
 
-    /// Porta do servidor MySQL (padrão: 3306).
-    #[arg(long)]
-    pub port: Option<u16>,
+    /// Porta do servidor MySQL.
+    #[arg(long, default_value_t = DEFAULT_MYSQL_PORT)]
+    pub port: u16,
 
     /// Usuário de autenticação no MySQL.
     #[arg(long)]
@@ -74,9 +78,9 @@ pub struct AddArgs {
     #[arg(long)]
     pub database: Option<String>,
 
-    /// Codificação da sessão (padrão: utf8mb4).
-    #[arg(long)]
-    pub charset: Option<String>,
+    /// Codificação da sessão.
+    #[arg(long, default_value = DEFAULT_MYSQL_CHARSET)]
+    pub charset: String,
 
     /// Modo TLS da conexão.
     #[arg(long = "tls", value_enum)]
@@ -98,18 +102,55 @@ pub struct AddArgs {
     #[arg(long)]
     pub allow_empty_password: bool,
 
-    /// Número máximo de conexões no pool (padrão: 5).
-    #[arg(long)]
-    pub max_connections: Option<u32>,
+    /// Limites do pool de conexões.
+    #[command(flatten)]
+    pub pool: PoolFlags,
 
-    /// Timeout de conexão em milissegundos (padrão: 10000).
-    #[arg(long)]
-    pub connect_timeout_ms: Option<u64>,
+    /// Definição da conexão padrão.
+    #[command(flatten)]
+    pub default: DefaultFlags,
 
-    /// Timeout de execução de consulta em milissegundos (padrão: 15000).
+    /// Testa a conexão antes de salvar no cofre.
     #[arg(long)]
-    pub query_timeout_ms: Option<u64>,
+    pub test: bool,
+}
 
+/// Limites do pool de conexões informados no cadastro.
+#[derive(Debug, Args)]
+pub struct PoolFlags {
+    /// Número máximo de conexões no pool.
+    #[arg(long, default_value_t = DEFAULT_MAX_CONNECTIONS)]
+    pub max_connections: u32,
+
+    /// Timeout de conexão em milissegundos.
+    #[arg(long, default_value_t = DEFAULT_CONNECT_TIMEOUT_MS)]
+    pub connect_timeout_ms: u64,
+
+    /// Timeout de execução de consulta em milissegundos.
+    #[arg(long, default_value_t = DEFAULT_QUERY_TIMEOUT_MS)]
+    pub query_timeout_ms: u64,
+}
+
+impl PoolFlags {
+    /// Monta a configuração do pool com o timeout de ociosidade padrão.
+    pub fn to_config(&self) -> PoolConfig {
+        let Self {
+            max_connections,
+            connect_timeout_ms,
+            query_timeout_ms,
+        } = *self;
+        PoolConfig {
+            max_connections,
+            connect_timeout_ms,
+            query_timeout_ms,
+            ..PoolConfig::default()
+        }
+    }
+}
+
+/// Flags que definem a nova conexão como padrão.
+#[derive(Debug, Args)]
+pub struct DefaultFlags {
     /// Define esta conexão como padrão após cadastrar.
     #[arg(long)]
     pub set_default: bool,
@@ -117,10 +158,22 @@ pub struct AddArgs {
     /// Autoriza explicitamente definir uma conexão `prod` como padrão.
     #[arg(long)]
     pub allow_prod_default: bool,
+}
 
-    /// Testa a conexão antes de salvar no cofre.
-    #[arg(long)]
-    pub test: bool,
+impl DefaultFlags {
+    /// Política de produção pedida pela flag `--allow-prod-default`.
+    pub fn prod_policy(&self) -> ProdDefaultPolicy {
+        ProdDefaultPolicy::from_allow_flag(self.allow_prod_default)
+    }
+
+    /// Atribuição de padrão pedida pela flag `--set-default`.
+    pub fn assignment(&self) -> DefaultAssignment {
+        if self.set_default {
+            DefaultAssignment::SetAsDefault(self.prod_policy())
+        } else {
+            DefaultAssignment::KeepCurrent
+        }
+    }
 }
 
 /// Argumentos do subcomando `dbgate conn import`.
@@ -137,7 +190,7 @@ pub struct ImportArgs {
     #[arg(long)]
     pub description: Option<String>,
 
-    /// Ambiente da conexão (padrão: dev).
+    /// Ambiente da conexão.
     #[arg(long = "env", value_enum, default_value_t = Environment::Dev)]
     pub environment: Environment,
 
@@ -149,13 +202,9 @@ pub struct ImportArgs {
     #[arg(long)]
     pub ca_cert: Option<String>,
 
-    /// Define esta conexão como padrão após importar.
-    #[arg(long)]
-    pub set_default: bool,
-
-    /// Autoriza explicitamente definir uma conexão `prod` como padrão.
-    #[arg(long)]
-    pub allow_prod_default: bool,
+    /// Definição da conexão padrão.
+    #[command(flatten)]
+    pub default: DefaultFlags,
 
     /// Testa a conexão antes de salvar no cofre.
     #[arg(long)]

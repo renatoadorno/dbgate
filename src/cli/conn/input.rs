@@ -1,4 +1,4 @@
-//! Entrada segura de segredos, prompts mascarados e conversão de parâmetros de pool.
+//! Entrada segura de segredos e prompts mascarados.
 
 use std::io::{self, IsTerminal, Read};
 
@@ -6,7 +6,7 @@ use inquire::{InquireError, Password, PasswordDisplayMode};
 use zeroize::Zeroizing;
 
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::{PoolConfig, SecretString};
+use crate::core::model::SecretString;
 
 /// Fonte explícita de leitura da senha no modo não interativo.
 pub enum PasswordInputSource<'a> {
@@ -33,16 +33,12 @@ pub fn prompt_masked_secret(label: &str) -> Result<Zeroizing<String>> {
 /// Resolve a senha a partir da fonte selecionada sem aceitar senha em texto plano por flag.
 pub fn resolve_password(source: PasswordInputSource<'_>) -> Result<SecretString> {
     match source {
-        PasswordInputSource::Stdin => {
-            let secret = read_secret_from_stdin()?;
-            Ok(SecretString::new(secret.as_str()))
-        }
+        PasswordInputSource::Stdin => Ok(SecretString::from(read_secret_from_stdin()?)),
         PasswordInputSource::EnvVar(var_name) => read_password_from_env(var_name),
         PasswordInputSource::AllowEmpty => Ok(SecretString::empty()),
         PasswordInputSource::PromptIfInteractive => {
             if io::stdin().is_terminal() {
-                let secret = prompt_masked_secret("Senha do MySQL:")?;
-                return Ok(SecretString::new(secret.as_str()));
+                return Ok(SecretString::from(prompt_masked_secret("Senha do MySQL:")?));
             }
             Err(DbgateError::invalid_input(
                 "Senha não informada em modo não interativo.",
@@ -77,21 +73,6 @@ pub fn read_password_from_env(var_name: &str) -> Result<SecretString> {
         )
     })?;
     Ok(SecretString::new(value))
-}
-
-/// Monta `PoolConfig` mesclando overrides opcionais sobre os padrões seguros.
-pub fn build_pool_config(
-    max_connections: Option<u32>,
-    connect_timeout_ms: Option<u64>,
-    query_timeout_ms: Option<u64>,
-) -> PoolConfig {
-    let defaults = PoolConfig::default();
-    PoolConfig {
-        max_connections: max_connections.unwrap_or(defaults.max_connections),
-        connect_timeout_ms: connect_timeout_ms.unwrap_or(defaults.connect_timeout_ms),
-        idle_timeout_ms: defaults.idle_timeout_ms,
-        query_timeout_ms: query_timeout_ms.unwrap_or(defaults.query_timeout_ms),
-    }
 }
 
 /// Converte erros do `inquire` em `DbgateError` de forma exaustiva.

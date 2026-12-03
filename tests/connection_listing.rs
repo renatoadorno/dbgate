@@ -1,13 +1,25 @@
 use std::sync::Arc;
 
+use clap::Parser;
+use dbgate::cli::{Cli, Command, conn};
 use dbgate::core::constants::DEFAULT_MYSQL_PORT;
 use dbgate::core::error::{ErrorCode, Result};
 use dbgate::core::model::{
     ConnectionAlias, ConnectionConfig, ConnectionDraft, DatabaseName, DbUser, DefaultAssignment,
-    Environment, Host, HostDisplay, PoolConfig, SecretString,
+    Environment, Host, HostDisplay, OutputMode, PoolConfig, SecretString,
 };
 use dbgate::secrets::{ConnectionRepository, InMemorySecretStore, SecretStore};
 use zeroize::Zeroizing;
+
+async fn run_conn<S: SecretStore>(repo: &ConnectionRepository<S>, args: &[&str]) -> Result<()> {
+    let mut argv = vec!["dbgate", "--json"];
+    argv.extend_from_slice(args);
+    let cli = Cli::try_parse_from(argv).expect("argumentos de teste deveriam ser válidos");
+    let Command::Conn(conn_args) = cli.command else {
+        panic!("esperado comando Conn");
+    };
+    conn::execute(conn_args, repo, OutputMode::Json).await
+}
 
 const LEAKED_SECRET: &str = "senha-vazada-123";
 
@@ -49,8 +61,7 @@ fn dev_connection(alias: &str) -> ConnectionConfig {
     })
 }
 
-#[test]
-fn listing_reports_unreadable_entries_without_leaking_their_payload() {
+fn repo_with_broken_entries() -> ConnectionRepository<SharedStore> {
     let shared = Arc::new(InMemorySecretStore::new());
     let repo = ConnectionRepository::new(SharedStore(Arc::clone(&shared)));
     repo.add(dev_connection("good"), DefaultAssignment::KeepCurrent)
@@ -68,6 +79,12 @@ fn listing_reports_unreadable_entries_without_leaking_their_payload() {
             r#"{"schema_version":1,"aliases":["broken","ghost","good"],"default_alias":null}"#,
         )
         .expect("deveria gravar índice com entradas quebradas");
+    repo
+}
+
+#[test]
+fn listing_reports_unreadable_entries_without_leaking_their_payload() {
+    let repo = repo_with_broken_entries();
 
     let listing = repo
         .list_summaries(HostDisplay::Full)
@@ -99,4 +116,40 @@ fn listing_reports_unreadable_entries_without_leaking_their_payload() {
         !err.to_string().contains(LEAKED_SECRET),
         "o erro de leitura vazou o payload: {err}"
     );
+}
+
+#[tokio::test]
+async fn unreadable_entries_block_reuse_and_can_be_removed() {
+    let repo = repo_with_broken_entries();
+
+    for alias in ["broken", "ghost"] {
+        let err = run_conn(
+            &repo,
+            &[
+                "conn",
+                "add",
+                alias,
+                "--host",
+                "127.0.0.1",
+                "--user",
+                "ro",
+                "--database",
+                "app",
+                "--allow-empty-password",
+            ],
+        )
+        .await
+        .expect_err("apelido com entrada ilegível não pode ser sobrescrito pelo cadastro");
+        assert_eq!(err.code(), ErrorCode::ConnectionAlreadyExists);
+
+        run_conn(&repo, &["conn", "remove", alias, "--yes"])
+            .await
+            .expect("a entrada ilegível deveria ser removível pela CLI");
+    }
+
+    let listing = repo
+        .list_summaries(HostDisplay::Full)
+        .expect("deveria listar");
+    assert_eq!(listing.connections.len(), 1);
+    assert!(listing.unreadable.is_empty());
 }
