@@ -5,9 +5,11 @@
 //! Engine.
 
 pub mod database;
+pub mod inspection;
 pub mod rows;
 mod session;
 
+pub use inspection::TableListing;
 pub use session::Session;
 
 use crate::core::context::ExecutionContext;
@@ -28,6 +30,30 @@ pub enum ToolRequest {
         sql: String,
         /// Teto de linhas pedido, limitado por `max_rows`.
         limit: Option<u64>,
+    },
+    /// Tabelas e views do banco.
+    ListTables {
+        /// Glob (`*`, `?`) ou trecho do nome.
+        filter: Option<String>,
+        /// Nível de detalhe.
+        listing: TableListing,
+    },
+    /// Colunas de uma ou mais tabelas.
+    TableSchema {
+        /// Tabelas pedidas.
+        tables: Vec<String>,
+        /// Todos os campos do `information_schema.COLUMNS`.
+        verbose: bool,
+    },
+    /// Índices de uma tabela.
+    TableIndexes {
+        /// Tabela pedida.
+        table: String,
+    },
+    /// Chaves estrangeiras de e para uma tabela.
+    TableRelations {
+        /// Tabela pedida.
+        table: String,
     },
 }
 
@@ -100,5 +126,13 @@ impl<S: SecretStore> Gateway<S> {
 async fn dispatch(session: &Session<'_>, request: &ToolRequest) -> Result<QueryResultSet> {
     match request {
         ToolRequest::Query { sql, limit } => database::run_query(session, sql, *limit).await,
+        ToolRequest::ListTables { filter, listing } => {
+            inspection::list_tables(session, filter.as_deref(), *listing).await
+        }
+        ToolRequest::TableSchema { tables, verbose } => {
+            inspection::table_schema(session, tables, *verbose).await
+        }
+        ToolRequest::TableIndexes { table } => inspection::table_indexes(session, table).await,
+        ToolRequest::TableRelations { table } => inspection::table_relations(session, table).await,
     }
 }

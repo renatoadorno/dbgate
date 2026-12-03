@@ -67,7 +67,7 @@ pub enum ErrorCode {
     ResultCacheError,
     /// Tabela pedida não existe no banco da conexão.
     TableNotFound,
-    /// Nenhuma fonte de monitoramento (`performance_schema`, `sys`) respondeu.
+    /// Nenhuma fonte de catálogo ou monitoramento respondeu.
     SourceUnavailable,
 }
 
@@ -312,8 +312,8 @@ pub enum DbgateError {
         database: String,
     },
 
-    /// Todas as fontes de monitoramento recusaram a consulta.
-    #[error("Dados de monitoramento indisponíveis neste servidor: {details}")]
+    /// Todas as fontes de catálogo ou monitoramento recusaram a consulta.
+    #[error("Fonte de dados indisponível neste servidor: {details}")]
     SourceUnavailable {
         /// Erro de cada fonte tentada, sanitizado.
         details: String,
@@ -562,7 +562,7 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
             Some("Use `dbgate tables` (ou a tool `list_tables`) para ver os nomes disponíveis.")
         }
         ErrorCode::SourceUnavailable => Some(
-            "Esses dados vêm de `performance_schema` e `sys`: confira se estão habilitados e se o usuário tem `PROCESS` e `SELECT` neles com `dbgate conn test`.",
+            "Esses dados vêm de `information_schema`, `performance_schema` ou `sys`: confira com `dbgate conn test` se estão habilitados e se o usuário tem os privilégios (`PROCESS`, `SELECT`).",
         ),
         ErrorCode::InvalidInput
         | ErrorCode::InvalidAlias

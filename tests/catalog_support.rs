@@ -1,7 +1,8 @@
 use dbgate::core::error::ErrorCode;
 use dbgate::core::model::{CellValue, ColumnMeta, QueryResultSet, SecurityPolicy};
 use dbgate::db::identifiers::{RequestedTable, quote_identifier};
-use dbgate::modules::rows::{mask_sql_columns, retain_permitted_tables};
+use dbgate::modules::inspection::table_filter_pattern;
+use dbgate::modules::rows::{mask_sql_columns, retain_permitted_tables, stack_by_table};
 use dbgate::security::TableRef;
 use dbgate::security::literals::mask_literals;
 use dbgate::security::tables::TablePolicy;
@@ -144,6 +145,52 @@ fn nothing_dropped_means_no_warning() {
     let filtered = retain_permitted_tables(listing, &["table_name"], &policy_denying(&[]));
     assert_eq!(filtered.rows.len(), 1);
     assert!(filtered.warnings.is_empty());
+}
+
+#[test]
+fn table_filter_becomes_escaped_like_pattern() {
+    assert_eq!(table_filter_pattern(None).expect("vazio"), "%");
+    assert_eq!(table_filter_pattern(Some("  ")).expect("vazio"), "%");
+    assert_eq!(
+        table_filter_pattern(Some("order")).expect("trecho"),
+        "%order%"
+    );
+    assert_eq!(
+        table_filter_pattern(Some("order*")).expect("glob"),
+        "order%"
+    );
+    assert_eq!(
+        table_filter_pattern(Some("user_?")).expect("glob"),
+        r"user\__"
+    );
+    assert_eq!(
+        table_filter_pattern(Some(r"100%\x")).expect("trecho"),
+        r"%100\%\\x%"
+    );
+    let err = table_filter_pattern(Some(&"a".repeat(129))).expect_err("longo demais");
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
+}
+
+#[test]
+fn several_tables_are_stacked_with_their_name_first() {
+    let orders = result(&["column"], vec![vec![text("id")], vec![text("total")]]);
+    let customers = result(&["column"], vec![vec![text("email")]]);
+
+    let single = stack_by_table(vec![("orders".to_string(), orders.clone())]).expect("uma");
+    assert_eq!(single.columns.len(), 1, "uma tabela dispensa `table_name`");
+
+    let stacked = stack_by_table(vec![
+        ("orders".to_string(), orders),
+        ("customers".to_string(), customers),
+    ])
+    .expect("duas");
+    assert_eq!(stacked.columns[0].name, "table_name");
+    assert_eq!(stacked.row_count, 3);
+    assert_eq!(
+        stacked.rows[2],
+        vec![text("customers"), text("email")],
+        "linhas mantêm a ordem das tabelas pedidas"
+    );
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! Ajustes sobre resultados de catálogo antes do Output Engine: política de tabelas,
 //! literais de SQL alheio e avisos.
 
-use crate::core::model::{CellValue, QueryResultSet};
+use crate::core::error::{DbgateError, Result};
+use crate::core::model::{CellValue, ColumnMeta, QueryResultSet};
 use crate::security::literals::mask_literals;
 use crate::security::tables::TablePolicy;
 
@@ -83,6 +84,60 @@ pub fn mask_sql_columns(result: QueryResultSet, columns: &[&str]) -> QueryResult
         rows.push(cells);
     }
     QueryResultSet { rows, ..result }
+}
+
+/// Junta resultados de várias tabelas; com mais de uma, cada linha ganha `table_name` na frente.
+pub fn stack_by_table(parts: Vec<(String, QueryResultSet)>) -> Result<QueryResultSet> {
+    if parts.len() <= 1 {
+        let Some((_, only)) = parts.into_iter().next() else {
+            return Err(DbgateError::invalid_input(
+                "Informe ao menos uma tabela.",
+                None::<String>,
+            ));
+        };
+        return Ok(only);
+    }
+
+    let connection = parts[0].1.connection.clone();
+    let executed_sql = parts[0].1.executed_sql.clone();
+    let mut columns = vec![ColumnMeta {
+        name: "table_name".to_string(),
+        type_name: "VARCHAR".to_string(),
+        origin: None,
+    }];
+    let mut rows = Vec::new();
+    let mut execution_ms = 0;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut body_columns = Vec::new();
+    for (table, part) in parts {
+        if body_columns.is_empty() {
+            body_columns = part.columns;
+        }
+        execution_ms += part.execution_ms;
+        for warning in part.warnings {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        for row in part.rows {
+            let mut cells = Vec::with_capacity(row.len() + 1);
+            cells.push(CellValue::String(table.clone()));
+            cells.extend(row);
+            rows.push(cells);
+        }
+    }
+    columns.extend(body_columns);
+
+    Ok(QueryResultSet {
+        connection,
+        columns,
+        row_count: rows.len(),
+        rows,
+        execution_ms,
+        executed_sql,
+        limit_applied: None,
+        warnings,
+    })
 }
 
 /// Acrescenta um aviso ao resultado.

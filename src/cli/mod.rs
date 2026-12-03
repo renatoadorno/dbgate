@@ -5,13 +5,15 @@ mod json;
 pub mod query;
 mod result_output;
 pub mod results;
+pub mod tools;
 
 use clap::{Parser, Subcommand};
 
+use crate::cli::result_output::run_tool;
 use crate::core::context::ExecutionContext;
 use crate::core::error::Result;
 use crate::core::model::OutputMode;
-use crate::modules::Gateway;
+use crate::modules::{Gateway, ToolRequest};
 use crate::output::spill::ResultCache;
 use crate::secrets::ConnectionRepository;
 use crate::secrets::keyring_store::KeyringSecretStore;
@@ -53,6 +55,18 @@ pub enum Command {
 
     /// Lê por blocos ou limpa resultados que passaram do orçamento inline.
     Results(results::ResultsArgs),
+
+    /// Lista tabelas e views do banco da conexão.
+    Tables(tools::TablesArgs),
+
+    /// Mostra as colunas de uma ou mais tabelas.
+    Schema(tools::SchemaArgs),
+
+    /// Mostra os índices de uma tabela.
+    Indexes(tools::TableArgs),
+
+    /// Mostra as chaves estrangeiras que saem da tabela e que apontam para ela.
+    Relations(tools::TableArgs),
 }
 
 /// Ponto de entrada principal da CLI.
@@ -71,12 +85,33 @@ pub async fn run() -> CliOutcome {
             Err(err) => Err(err),
         },
         Command::Results(args) => results::execute(args, output_mode),
+        Command::Tables(args) => run_read(args.into_parts(), &ctx, output_mode).await,
+        Command::Schema(args) => run_read(args.into_parts(), &ctx, output_mode).await,
+        Command::Indexes(args) => run_read(args.into_indexes(), &ctx, output_mode).await,
+        Command::Relations(args) => run_read(args.into_relations(), &ctx, output_mode).await,
     };
 
     CliOutcome {
         output_mode,
         result,
     }
+}
+
+async fn run_read(
+    (target, request): (tools::TargetArgs, ToolRequest),
+    ctx: &ExecutionContext,
+    output_mode: OutputMode,
+) -> Result<()> {
+    let gateway = keyring_gateway()?;
+    run_tool(
+        &gateway,
+        ctx,
+        target.connection,
+        request,
+        target.format,
+        output_mode,
+    )
+    .await
 }
 
 fn keyring_gateway() -> Result<Gateway<KeyringSecretStore>> {
