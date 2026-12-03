@@ -190,7 +190,12 @@ async fn cli_conn_lifecycle_via_flags_and_in_memory_store() {
     .await
     .expect("deveria remover dev-local");
 
-    assert!(repo.list_summaries(HostDisplay::Full).unwrap().is_empty());
+    assert!(
+        repo.list_summaries(HostDisplay::Full)
+            .unwrap()
+            .connections
+            .is_empty()
+    );
     assert!(repo.default_alias().unwrap().is_none());
 }
 

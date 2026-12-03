@@ -409,6 +409,25 @@ pub struct ConnectionSummary {
     pub is_default: bool,
 }
 
+/// Listagem do cofre: conexões legíveis e entradas do índice que não puderam ser lidas.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectionListing {
+    /// Conexões lidas com sucesso, na ordem do índice.
+    pub connections: Vec<ConnectionSummary>,
+    /// Entradas do índice ausentes ou corrompidas no cofre.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<UnreadableConnection>,
+}
+
+/// Entrada do índice cuja conexão não pôde ser lida do cofre.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnreadableConnection {
+    /// Apelido listado no índice.
+    pub alias: String,
+    /// Motivo da falha, sem trechos do payload armazenado.
+    pub details: String,
+}
+
 /// Relatório estruturado do teste de conectividade (`dbgate conn test`).
 #[derive(Debug, Clone, Serialize)]
 pub struct ConnectionTestReport {

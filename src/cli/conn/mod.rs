@@ -232,8 +232,8 @@ fn handle_list<S: SecretStore>(
     output_mode: OutputMode,
 ) -> Result<()> {
     let host_display = HostDisplay::from_mask_flag(args.mask_host);
-    let summaries = repo.list_summaries(host_display)?;
-    render_list(&summaries, output_mode)
+    let listing = repo.list_summaries(host_display)?;
+    render_list(&listing, output_mode)
 }
 
 fn handle_show<S: SecretStore>(

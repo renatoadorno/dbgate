@@ -6,8 +6,8 @@ use serde::Serialize;
 use crate::cli::json::print_json;
 use crate::core::error::Result;
 use crate::core::model::{
-    ConnectionAlias, ConnectionSummary, ConnectionTestReport, ConnectionView, Environment,
-    OutputMode,
+    ConnectionAlias, ConnectionListing, ConnectionSummary, ConnectionTestReport, ConnectionView,
+    Environment, OutputMode, UnreadableConnection,
 };
 
 #[derive(Debug, Serialize)]
@@ -47,13 +47,13 @@ pub fn render_status(
     }
 }
 
-/// Exibe a lista de conexões cadastradas no cofre.
-pub fn render_list(summaries: &[ConnectionSummary], mode: OutputMode) -> Result<()> {
+/// Exibe a lista de conexões cadastradas no cofre e as entradas que não puderam ser lidas.
+pub fn render_list(listing: &ConnectionListing, mode: OutputMode) -> Result<()> {
     if mode == OutputMode::Json {
-        return print_json(&summaries);
+        return print_json(listing);
     }
 
-    if summaries.is_empty() {
+    if listing.connections.is_empty() && listing.unreadable.is_empty() {
         println!(
             "{}",
             "Nenhuma conexão cadastrada no cofre. Use `dbgate conn add` para cadastrar a primeira."
@@ -62,6 +62,28 @@ pub fn render_list(summaries: &[ConnectionSummary], mode: OutputMode) -> Result<
         return Ok(());
     }
 
+    if !listing.connections.is_empty() {
+        render_summary_table(&listing.connections);
+    }
+    render_unreadable(&listing.unreadable);
+    Ok(())
+}
+
+fn render_unreadable(entries: &[UnreadableConnection]) {
+    for entry in entries {
+        eprintln!(
+            "{} {}",
+            "!".yellow().bold(),
+            format!(
+                "Conexão \"{}\" ilegível: {}. Remova com `dbgate conn remove {} --yes` e cadastre de novo.",
+                entry.alias, entry.details, entry.alias
+            )
+            .yellow()
+        );
+    }
+}
+
+fn render_summary_table(summaries: &[ConnectionSummary]) {
     println!(
         "{:<20} {:<9} {:<12} {:<15} {:<24} {}",
         "APELIDO".bold(),
@@ -93,7 +115,6 @@ pub fn render_list(summaries: &[ConnectionSummary], mode: OutputMode) -> Result<
     }
 
     println!("\n{}", "* indica a conexão padrão.".dimmed());
-    Ok(())
 }
 
 /// Exibe todos os detalhes de uma conexão sem expor a senha.

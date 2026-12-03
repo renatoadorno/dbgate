@@ -8,14 +8,15 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::error::Category;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::core::constants::MIN_TIMEOUT_MS;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{
-    ConnectionAlias, ConnectionConfig, ConnectionSummary, ConnectionView, DatabaseName, DbUser,
+    ConnectionAlias, ConnectionConfig, ConnectionListing, ConnectionView, DatabaseName, DbUser,
     DefaultAssignment, DefaultStatus, DriverKind, Environment, Host, HostDisplay, OutputPolicy,
-    PoolConfig, ProdDefaultPolicy, SecretString, SecurityPolicy, TlsMode,
+    PoolConfig, ProdDefaultPolicy, SecretString, SecurityPolicy, TlsMode, UnreadableConnection,
 };
 
 /// Nome do serviço registrado no cofre do sistema operacional.
@@ -306,14 +307,7 @@ impl<S: SecretStore> ConnectionRepository<S> {
                 alias: alias.to_string(),
             });
         };
-
-        let stored: StoredConnection = serde_json::from_str(payload.as_str()).map_err(|err| {
-            DbgateError::SerializationError {
-                details: format!("Falha ao interpretar conexão \"{alias}\" no cofre: {err}"),
-            }
-        })?;
-
-        Ok(ConnectionConfig::from(stored))
+        parse_stored_connection(alias, payload.as_str())
     }
 
     /// Resolve a conexão informada ou a conexão padrão cadastrada.
@@ -330,20 +324,37 @@ impl<S: SecretStore> ConnectionRepository<S> {
         }
     }
 
-    /// Lista resumos seguros de todas as conexões cadastradas (sem senhas).
-    pub fn list_summaries(&self, host_display: HostDisplay) -> Result<Vec<ConnectionSummary>> {
+    /// Lista resumos seguros (sem senhas) e aponta as entradas do índice que não pôde ler;
+    /// falha do próprio cofre interrompe a listagem.
+    pub fn list_summaries(&self, host_display: HostDisplay) -> Result<ConnectionListing> {
         let index = self.load_index()?;
-        let mut summaries = Vec::with_capacity(index.aliases.len());
+        let mut connections = Vec::with_capacity(index.aliases.len());
+        let mut unreadable = Vec::new();
 
         for alias in &index.aliases {
-            let Ok(config) = self.get(alias) else {
+            let Some(payload) = self.store.get(&connection_key(alias))? else {
+                unreadable.push(UnreadableConnection {
+                    alias: alias.to_string(),
+                    details: "o índice lista o apelido, mas o cofre não tem a conexão".to_string(),
+                });
                 continue;
             };
-            let status = default_status_for(alias, index.default_alias.as_ref());
-            summaries.push(config.to_summary(status, host_display));
+            match parse_stored_connection(alias, payload.as_str()) {
+                Ok(config) => {
+                    let status = default_status_for(alias, index.default_alias.as_ref());
+                    connections.push(config.to_summary(status, host_display));
+                }
+                Err(err) => unreadable.push(UnreadableConnection {
+                    alias: alias.to_string(),
+                    details: err.to_string(),
+                }),
+            }
         }
 
-        Ok(summaries)
+        Ok(ConnectionListing {
+            connections,
+            unreadable,
+        })
     }
 
     /// Retorna visão detalhada e segura (sem senha) de uma conexão.
@@ -433,6 +444,29 @@ impl<S: SecretStore> ConnectionRepository<S> {
         let payload = Zeroizing::new(payload);
         self.store
             .set(&connection_key(&config.alias), payload.as_str())
+    }
+}
+
+fn parse_stored_connection(alias: &ConnectionAlias, payload: &str) -> Result<ConnectionConfig> {
+    let stored: StoredConnection =
+        serde_json::from_str(payload).map_err(|err| DbgateError::SerializationError {
+            details: format!(
+                "conexão \"{alias}\" corrompida no cofre ({}, linha {}, coluna {})",
+                describe_json_error(&err),
+                err.line(),
+                err.column()
+            ),
+        })?;
+    Ok(ConnectionConfig::from(stored))
+}
+
+/// A mensagem do `serde_json` cita o valor que falhou, e o payload da conexão guarda a senha.
+fn describe_json_error(err: &serde_json::Error) -> &'static str {
+    match err.classify() {
+        Category::Io => "falha de leitura",
+        Category::Syntax => "JSON inválido",
+        Category::Data => "campo com tipo ou valor inesperado",
+        Category::Eof => "conteúdo truncado",
     }
 }
 
@@ -534,11 +568,12 @@ mod tests {
         let resolved = repo.resolve(None).expect("deveria resolver default");
         assert_eq!(resolved.alias, alias);
 
-        let summaries = repo
+        let listing = repo
             .list_summaries(HostDisplay::Full)
             .expect("deveria listar");
-        assert_eq!(summaries.len(), 1);
-        assert!(summaries[0].is_default);
+        assert_eq!(listing.connections.len(), 1);
+        assert!(listing.connections[0].is_default);
+        assert!(listing.unreadable.is_empty());
 
         let edited = ConnectionConfig {
             port: 3307,
