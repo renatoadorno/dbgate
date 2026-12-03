@@ -65,6 +65,10 @@ pub enum ErrorCode {
     ResultNotFound,
     /// Falha ao ler ou gravar o cache de resultados.
     ResultCacheError,
+    /// Tabela pedida não existe no banco da conexão.
+    TableNotFound,
+    /// Nenhuma fonte de monitoramento (`performance_schema`, `sys`) respondeu.
+    SourceUnavailable,
 }
 
 /// Envelope estruturado de erro seguro para exibição em JSON ou retorno a agentes.
@@ -298,6 +302,22 @@ pub enum DbgateError {
         /// Detalhe técnico com o caminho envolvido.
         details: String,
     },
+
+    /// Tabela ausente do banco configurado na conexão.
+    #[error("Tabela \"{table}\" não encontrada no banco \"{database}\".")]
+    TableNotFound {
+        /// Nome pedido.
+        table: String,
+        /// Banco da conexão.
+        database: String,
+    },
+
+    /// Todas as fontes de monitoramento recusaram a consulta.
+    #[error("Dados de monitoramento indisponíveis neste servidor: {details}")]
+    SourceUnavailable {
+        /// Erro de cada fonte tentada, sanitizado.
+        details: String,
+    },
 }
 
 /// Alias de resultado padrão do crate `dbgate`.
@@ -344,6 +364,8 @@ impl DbgateError {
             Self::InteractiveCancelled => ErrorCode::InteractiveCancelled,
             Self::ResultNotFound { .. } => ErrorCode::ResultNotFound,
             Self::ResultCacheError { .. } => ErrorCode::ResultCacheError,
+            Self::TableNotFound { .. } => ErrorCode::TableNotFound,
+            Self::SourceUnavailable { .. } => ErrorCode::SourceUnavailable,
         }
     }
 
@@ -393,7 +415,9 @@ impl DbgateError {
             | Self::BlockedUnsafeRewrite
             | Self::InteractiveCancelled
             | Self::ResultNotFound { .. }
-            | Self::ResultCacheError { .. } => None,
+            | Self::ResultCacheError { .. }
+            | Self::TableNotFound { .. }
+            | Self::SourceUnavailable { .. } => None,
         }
     }
 
@@ -462,7 +486,9 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedUnsafeRewrite
         | ErrorCode::InteractiveCancelled
         | ErrorCode::ResultNotFound
-        | ErrorCode::ResultCacheError => None,
+        | ErrorCode::ResultCacheError
+        | ErrorCode::TableNotFound
+        | ErrorCode::SourceUnavailable => None,
     }
 }
 
@@ -518,7 +544,9 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedLimitExceeded
         | ErrorCode::InteractiveCancelled
         | ErrorCode::ResultNotFound
-        | ErrorCode::ResultCacheError => None,
+        | ErrorCode::ResultCacheError
+        | ErrorCode::TableNotFound
+        | ErrorCode::SourceUnavailable => None,
     }
 }
 
@@ -529,6 +557,12 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         ),
         ErrorCode::ResultCacheError => Some(
             "Verifique as permissões do diretório de cache do dbgate ou limpe-o com `dbgate results clean`.",
+        ),
+        ErrorCode::TableNotFound => {
+            Some("Use `dbgate tables` (ou a tool `list_tables`) para ver os nomes disponíveis.")
+        }
+        ErrorCode::SourceUnavailable => Some(
+            "Esses dados vêm de `performance_schema` e `sys`: confira se estão habilitados e se o usuário tem `PROCESS` e `SELECT` neles com `dbgate conn test`.",
         ),
         ErrorCode::InvalidInput
         | ErrorCode::InvalidAlias

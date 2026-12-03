@@ -1,6 +1,5 @@
 //! Classificação de statements AST e aplicação das regras de política `readonly`.
 
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use sqlparser::ast::Statement;
 
 use crate::core::context::ExecutionContext;
@@ -12,6 +11,7 @@ use crate::security::inspector::{
 use crate::security::limit::plan_query_limit;
 use crate::security::parser::parse_single_statement;
 use crate::security::rewrite::{LimitEdit, build_effective_sql};
+use crate::security::tables::TablePolicy;
 use crate::security::{GuardDecision, StatementCategory, TableRef};
 
 struct ReadonlyAnalysis {
@@ -303,88 +303,14 @@ fn validate_schema_and_tables(
     explicit_schemas: &[String],
     policy: &SecurityPolicy,
 ) -> Result<()> {
+    let table_policy = TablePolicy::compile(policy)?;
     for schema in explicit_schemas {
-        check_protected_schema(schema, policy)?;
+        table_policy.check_schema(schema)?;
     }
-
-    let deny_set = build_glob_set(&policy.deny_tables)?;
-    let allow_set = if policy.allow_tables.is_empty() {
-        None
-    } else {
-        Some(build_glob_set(&policy.allow_tables)?)
-    };
-
     for table_ref in tables {
-        if let Some(schema) = &table_ref.schema {
-            check_protected_schema(schema, policy)?;
-        }
-        check_table_policy(table_ref, &deny_set, allow_set.as_ref())?;
-    }
-
-    Ok(())
-}
-
-fn check_protected_schema(schema: &str, policy: &SecurityPolicy) -> Result<()> {
-    if policy.block_mysql_system_schema && schema.eq_ignore_ascii_case("mysql") {
-        return Err(DbgateError::BlockedSensitiveSchema {
-            schema: "mysql".to_string(),
-        });
+        table_policy.check(table_ref)?;
     }
     Ok(())
-}
-
-fn check_table_policy(
-    table_ref: &TableRef,
-    deny_set: &GlobSet,
-    allow_set: Option<&GlobSet>,
-) -> Result<()> {
-    let full_name = table_ref.display_name();
-    if deny_set.is_match(&table_ref.table) || deny_set.is_match(&full_name) {
-        return Err(DbgateError::BlockedTableAccess {
-            table: full_name,
-            reason: "tabela presente na lista de bloqueio (`deny_tables`)".to_string(),
-        });
-    }
-
-    let Some(allow) = allow_set else {
-        return Ok(());
-    };
-
-    if !allow.is_match(&table_ref.table) && !allow.is_match(&full_name) {
-        return Err(DbgateError::BlockedTableAccess {
-            table: full_name,
-            reason: "tabela não autorizada na lista permitida (`allow_tables`)".to_string(),
-        });
-    }
-
-    Ok(())
-}
-
-fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
-    let mut builder = GlobSetBuilder::new();
-    for pattern in patterns {
-        let pattern = pattern.trim();
-        if pattern.is_empty() {
-            continue;
-        }
-        let glob = GlobBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-            .map_err(|err| {
-                DbgateError::invalid_input(
-                    format!("Padrão glob inválido na política de tabelas \"{pattern}\": {err}"),
-                    Some("Use padrões glob válidos como `audit_*`, `*_secrets` ou nomes exatos."),
-                )
-            })?;
-        builder.add(glob);
-    }
-
-    builder.build().map_err(|err| {
-        DbgateError::invalid_input(
-            format!("Falha ao compilar política de tabelas: {err}"),
-            Option::<String>::None,
-        )
-    })
 }
 
 #[cfg(test)]

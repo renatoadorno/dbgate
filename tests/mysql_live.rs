@@ -2,10 +2,12 @@
 //! Rodam só com `cargo test --test mysql_live -- --ignored` e as variáveis `DBGATE_LIVE_*`.
 
 use dbgate::core::context::ExecutionContext;
+use dbgate::core::error::ErrorCode;
 use dbgate::core::model::{
     BytePreview, CellValue, ConnectionAlias, ConnectionConfig, ConnectionDraft, DatabaseName,
     DbUser, Environment, Host, PoolConfig, SecretString, TlsMode,
 };
+use dbgate::db::catalog::CatalogQuery;
 use dbgate::db::diagnostics;
 use dbgate::db::mysql::MysqlPoolManager;
 use dbgate::output::redaction::SessionHasher;
@@ -143,6 +145,42 @@ async fn column_metadata_keeps_original_name_behind_alias() {
         result.columns[1].origin, None,
         "expressão não tem coluna de origem"
     );
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real: DBGATE_LIVE_HOST, _PORT, _USER, _PASSWORD e _DATABASE"]
+async fn catalog_binds_parameters_and_falls_back_between_sources() {
+    let config = live_config();
+    let manager = MysqlPoolManager::new();
+    let hostile = CatalogQuery::new(
+        "SELECT TABLE_NAME AS table_name FROM information_schema.TABLES \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+    )
+    .bind_text("samples' OR '1'='1");
+    let exact = CatalogQuery::new(
+        "SELECT TABLE_NAME AS table_name FROM information_schema.TABLES \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+    )
+    .bind_text("samples");
+    let missing = CatalogQuery::new("SELECT 1 FROM performance_schema.no_such_table");
+
+    let injected = manager.fetch_catalog(&config, &hostile).await;
+    let fallback = manager
+        .fetch_first_available(&config, &[missing.clone(), exact])
+        .await;
+    let exhausted = manager
+        .fetch_first_available(&config, std::slice::from_ref(&missing))
+        .await;
+    manager.close_all().await;
+
+    assert_eq!(injected.expect("catálogo").row_count, 0);
+    assert_eq!(
+        fallback.expect("a segunda fonte responde").rows,
+        [[CellValue::String("samples".to_string())]]
+    );
+    let err = exhausted.expect_err("nenhuma fonte disponível");
+    assert_eq!(err.code(), ErrorCode::SourceUnavailable);
+    assert!(err.to_string().contains("no_such_table"), "{err}");
 }
 
 #[tokio::test]

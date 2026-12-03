@@ -2,9 +2,11 @@
 
 mod inspector;
 mod limit;
+pub mod literals;
 mod parser;
 mod rewrite;
 mod rules;
+pub mod tables;
 
 use std::fmt;
 

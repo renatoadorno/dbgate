@@ -15,7 +15,8 @@ use tokio::sync::RwLock;
 
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{CellValue, ColumnMeta, ConnectionConfig, QueryResultSet, TlsMode};
-use crate::db::decode::{decode_row, extract_columns};
+use crate::db::catalog::CatalogQuery;
+use crate::db::decode::{BinaryColumns, decode_row, extract_columns};
 use crate::security::GuardDecision;
 
 const NORMALIZE_SQL_MODE_QUERY: &str = "SET SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE(REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), ',ANSI_QUOTES,', ','), ',NO_BACKSLASH_ESCAPES,', ','))";
@@ -72,41 +73,85 @@ impl MysqlPoolManager {
         config: &ConnectionConfig,
         decision: &GuardDecision,
     ) -> Result<QueryResultSet> {
-        let managed = self.get_readonly_pool(config).await?;
+        let run = self
+            .run(config, Statement::Guarded(&decision.effective_sql))
+            .await
+            .map_err(ExecFailure::into_error)?;
+        Ok(run.into_result_set(
+            config,
+            decision.effective_sql.clone(),
+            decision.limit_applied,
+            decision.warnings.clone(),
+        ))
+    }
+
+    /// Executa uma consulta fixa do dbgate ao catálogo, na mesma sessão `READ ONLY`.
+    pub async fn fetch_catalog(
+        &self,
+        config: &ConnectionConfig,
+        query: &CatalogQuery,
+    ) -> Result<QueryResultSet> {
+        let run = self
+            .run(config, Statement::Catalog(query))
+            .await
+            .map_err(ExecFailure::into_error)?;
+        Ok(run.into_result_set(config, query.sql().to_string(), None, Vec::new()))
+    }
+
+    /// Tenta as fontes em ordem (ex.: MySQL 8.0, depois 5.7): erro do servidor, como tabela
+    /// ausente ou falta de privilégio, passa para a próxima; rede e timeout encerram.
+    pub async fn fetch_first_available(
+        &self,
+        config: &ConnectionConfig,
+        sources: &[CatalogQuery],
+    ) -> Result<QueryResultSet> {
+        let mut failures = Vec::with_capacity(sources.len());
+        for source in sources {
+            match self.run(config, Statement::Catalog(source)).await {
+                Ok(run) => {
+                    return Ok(run.into_result_set(
+                        config,
+                        source.sql().to_string(),
+                        None,
+                        Vec::new(),
+                    ));
+                }
+                Err(ExecFailure::Server(details)) => failures.push(details),
+                Err(ExecFailure::Fatal(err)) => return Err(err),
+            }
+        }
+        Err(DbgateError::SourceUnavailable {
+            details: failures.join(" | "),
+        })
+    }
+
+    async fn run(
+        &self,
+        config: &ConnectionConfig,
+        statement: Statement<'_>,
+    ) -> std::result::Result<CompletedRun, ExecFailure> {
+        let managed = self
+            .get_readonly_pool(config)
+            .await
+            .map_err(ExecFailure::Fatal)?;
         let timeout = Duration::from_millis(config.pool.query_timeout_ms);
         let max_rows = usize::try_from(config.security.max_rows).unwrap_or(usize::MAX);
         let started = Instant::now();
 
-        let mut conn = acquire_connection(&managed.pool, config).await?;
-        let connection_id = fetch_connection_id(&mut conn, timeout, config).await?;
-        let bounded = run_timed_stream(
-            conn,
-            config,
-            connection_id,
-            &decision.effective_sql,
-            timeout,
-            max_rows,
-        )
-        .await?;
+        let mut conn = acquire_connection(&managed.pool, config)
+            .await
+            .map_err(ExecFailure::Fatal)?;
+        let connection_id = fetch_connection_id(&mut conn, timeout, config)
+            .await
+            .map_err(ExecFailure::Fatal)?;
+        let rows =
+            run_timed_stream(conn, config, connection_id, statement, timeout, max_rows).await?;
 
-        let execution_ms = started.elapsed().as_millis();
-        let warnings = collect_execution_warnings(
-            decision,
-            &managed.max_exec_time_unsupported,
-            bounded.truncated,
+        Ok(CompletedRun {
+            rows,
+            execution_ms: started.elapsed().as_millis(),
+            max_exec_time_unsupported: managed.max_exec_time_unsupported.load(Ordering::Relaxed),
             max_rows,
-        );
-        let row_count = bounded.rows.len();
-
-        Ok(QueryResultSet {
-            connection: config.alias.to_string(),
-            columns: bounded.columns,
-            rows: bounded.rows,
-            row_count,
-            execution_ms,
-            executed_sql: decision.effective_sql.clone(),
-            limit_applied: decision.limit_applied,
-            warnings,
         })
     }
 
@@ -179,10 +224,66 @@ fn create_readonly_pool(config: &ConnectionConfig) -> ManagedPool {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Statement<'a> {
+    Guarded(&'a str),
+    Catalog(&'a CatalogQuery),
+}
+
+/// `Server` separa a recusa do MySQL (fonte ausente, sem privilégio) das falhas que
+/// encerram a operação, para o fallback entre fontes.
+enum ExecFailure {
+    Server(String),
+    Fatal(DbgateError),
+}
+
+impl ExecFailure {
+    fn into_error(self) -> DbgateError {
+        match self {
+            Self::Server(details) => DbgateError::DatabaseQueryError { details },
+            Self::Fatal(err) => err,
+        }
+    }
+}
+
 struct BoundedRows {
     columns: Vec<ColumnMeta>,
     rows: Vec<Vec<CellValue>>,
     truncated: bool,
+}
+
+struct CompletedRun {
+    rows: BoundedRows,
+    execution_ms: u128,
+    max_exec_time_unsupported: bool,
+    max_rows: usize,
+}
+
+impl CompletedRun {
+    fn into_result_set(
+        self,
+        config: &ConnectionConfig,
+        executed_sql: String,
+        limit_applied: Option<u64>,
+        warnings: Vec<String>,
+    ) -> QueryResultSet {
+        let warnings = collect_execution_warnings(
+            warnings,
+            self.max_exec_time_unsupported,
+            self.rows.truncated,
+            self.max_rows,
+        );
+        QueryResultSet {
+            connection: config.alias.to_string(),
+            row_count: self.rows.rows.len(),
+            columns: self.rows.columns,
+            rows: self.rows.rows,
+            execution_ms: self.execution_ms,
+            executed_sql,
+            limit_applied,
+            warnings,
+        }
+    }
 }
 
 async fn acquire_connection(
@@ -218,35 +319,46 @@ async fn run_timed_stream(
     mut conn: PoolConnection<MySql>,
     config: &ConnectionConfig,
     connection_id: u64,
-    effective_sql: &str,
+    statement: Statement<'_>,
     timeout: Duration,
     max_rows: usize,
-) -> Result<BoundedRows> {
-    let outcome = tokio::time::timeout(
-        timeout,
-        fetch_bounded_rows(&mut conn, effective_sql, max_rows),
-    )
-    .await;
+) -> std::result::Result<BoundedRows, ExecFailure> {
+    let outcome =
+        tokio::time::timeout(timeout, fetch_bounded_rows(&mut conn, statement, max_rows)).await;
 
     match outcome {
         Ok(Ok(data)) => Ok(data),
-        Ok(Err(err)) => Err(map_query_error(err, config.password.expose_secret())),
+        Ok(Err(err @ sqlx::Error::Database(_))) => Err(ExecFailure::Server(sanitize_error(
+            &err.to_string(),
+            config.password.expose_secret(),
+        ))),
+        Ok(Err(err)) => Err(ExecFailure::Fatal(map_query_error(
+            err,
+            config.password.expose_secret(),
+        ))),
         Err(_) => {
             drop(conn);
             kill_running_query(config, connection_id).await;
-            Err(DbgateError::DatabaseTimeout {
+            Err(ExecFailure::Fatal(DbgateError::DatabaseTimeout {
                 timeout_ms: config.pool.query_timeout_ms,
-            })
+            }))
         }
     }
 }
 
 async fn fetch_bounded_rows(
     conn: &mut PoolConnection<MySql>,
-    effective_sql: &str,
+    statement: Statement<'_>,
     max_rows: usize,
 ) -> std::result::Result<BoundedRows, sqlx::Error> {
-    let mut stream = sqlx::query(sqlx::AssertSqlSafe(effective_sql)).fetch(&mut **conn);
+    let (query, binary) = match statement {
+        Statement::Guarded(effective_sql) => (
+            sqlx::query(sqlx::AssertSqlSafe(effective_sql)),
+            BinaryColumns::Preview,
+        ),
+        Statement::Catalog(catalog) => (catalog.to_query(), BinaryColumns::TextWhenUtf8),
+    };
+    let mut stream = query.fetch(&mut **conn);
     let mut columns = Vec::new();
     let mut rows = Vec::new();
     let mut truncated = false;
@@ -259,7 +371,7 @@ async fn fetch_bounded_rows(
             truncated = true;
             break;
         }
-        rows.push(decode_row(&row, columns.len())?);
+        rows.push(decode_row(&row, columns.len(), binary)?);
     }
 
     Ok(BoundedRows {
@@ -290,14 +402,14 @@ async fn kill_running_query(config: &ConnectionConfig, connection_id: u64) {
 }
 
 fn collect_execution_warnings(
-    decision: &GuardDecision,
-    max_exec_time_unsupported: &AtomicBool,
+    base: Vec<String>,
+    max_exec_time_unsupported: bool,
     truncated: bool,
     max_rows: usize,
 ) -> Vec<String> {
-    let mut warnings = decision.warnings.clone();
+    let mut warnings = base;
 
-    if max_exec_time_unsupported.load(Ordering::Relaxed) {
+    if max_exec_time_unsupported {
         warnings.push(
             "O servidor não aceitou `SET SESSION max_execution_time`; apenas o timeout do cliente com `KILL QUERY` está ativo."
                 .to_string(),
