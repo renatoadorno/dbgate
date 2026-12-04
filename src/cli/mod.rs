@@ -9,10 +9,10 @@ pub mod tools;
 
 use clap::{Parser, Subcommand};
 
-use crate::cli::result_output::{run_json_schema, run_tool};
+use crate::cli::result_output::{run_json_schema, run_tool, sweep_cache};
 use crate::core::context::ExecutionContext;
 use crate::core::error::Result;
-use crate::core::model::OutputMode;
+use crate::core::model::{ConnectionAlias, OutputMode};
 use crate::modules::{Gateway, ToolRequest};
 use crate::output::spill::ResultCache;
 use crate::secrets::ConnectionRepository;
@@ -97,6 +97,9 @@ pub enum Command {
 
     /// Lista índices cobertos por outro índice.
     RedundantIndexes(tools::TargetArgs),
+
+    /// Inicia o servidor MCP em stdio para agentes de IA.
+    Mcp(tools::McpArgs),
 }
 
 /// Ponto de entrada principal da CLI.
@@ -142,6 +145,7 @@ pub async fn run() -> CliOutcome {
         Command::RedundantIndexes(target) => {
             run_read((target, ToolRequest::RedundantIndexes), &ctx, output_mode).await
         }
+        Command::Mcp(args) => run_mcp(args).await,
     };
 
     CliOutcome {
@@ -165,6 +169,16 @@ async fn run_read(
         output_mode,
     )
     .await
+}
+
+async fn run_mcp(args: tools::McpArgs) -> Result<()> {
+    let locked = match args.connection {
+        Some(raw) => Some(ConnectionAlias::parse(raw)?),
+        None => None,
+    };
+    let gateway = keyring_gateway()?;
+    sweep_cache(gateway.cache());
+    crate::mcp::serve(gateway, locked).await
 }
 
 fn keyring_gateway() -> Result<Gateway<KeyringSecretStore>> {

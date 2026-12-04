@@ -3,81 +3,34 @@
 //! `DBGATE_LIVE_*`; os usuários `ops` e `rw` do seed vêm de `DBGATE_LIVE_OPS_USER`/`_PASSWORD`
 //! e `DBGATE_LIVE_RW_USER`/`_PASSWORD`.
 
+mod support;
+
 use std::time::Duration;
 
 use dbgate::core::context::ExecutionContext;
 use dbgate::core::error::{ErrorCode, Result};
-use dbgate::core::model::{
-    ConnectionAlias, ConnectionConfig, ConnectionDraft, DatabaseName, DbUser, DefaultAssignment,
-    Environment, Host, PoolConfig, ProdDefaultPolicy, SecretString, TlsMode,
-};
-use dbgate::modules::{Gateway, TableListing, ToolRequest};
+use dbgate::modules::{TableListing, ToolRequest};
 use dbgate::output::ResultEnvelope;
-use dbgate::output::spill::{CacheLimits, ResultCache};
-use dbgate::secrets::{ConnectionRepository, InMemorySecretStore};
 use serde_json::{Value, json};
 use sqlx::Connection;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
-use tempfile::TempDir;
+use support::{Endpoint, TestGateway, config, gateway_with};
 
-fn env(name: &str) -> String {
-    let Ok(value) = std::env::var(name) else {
-        panic!("defina {name} para rodar os testes contra MySQL real");
-    };
-    value
-}
-
-fn config_for(user_var: &str, password_var: &str) -> ConnectionConfig {
-    let mut config = ConnectionConfig::from_draft(ConnectionDraft {
-        alias: ConnectionAlias::parse("live").expect("alias válido"),
-        display_name: None,
-        description: None,
-        environment: Environment::Dev,
-        host: Host::parse(env("DBGATE_LIVE_HOST")).expect("host válido"),
-        port: env("DBGATE_LIVE_PORT").parse().expect("porta numérica"),
-        user: DbUser::parse(env(user_var)).expect("usuário válido"),
-        password: SecretString::new(env(password_var)),
-        database: DatabaseName::parse(env("DBGATE_LIVE_DATABASE")).expect("banco válido"),
-        charset: None,
-        tls_mode: Some(TlsMode::Preferred),
-        ca_cert_path: None,
-        pool: PoolConfig::default(),
-    });
-    config.security.deny_tables = vec!["*_secrets".to_string()];
-    config
-}
-
-struct Live {
-    gateway: Gateway<InMemorySecretStore>,
-    _cache_dir: TempDir,
-}
+type Live = TestGateway;
 
 impl Live {
-    fn new(config: ConnectionConfig) -> Self {
-        let cache_dir = TempDir::new().expect("tempdir");
-        let cache = ResultCache::open(cache_dir.path().join("results"), CacheLimits::default())
-            .expect("cache temporário");
-        let repo = ConnectionRepository::new(InMemorySecretStore::new());
-        repo.add(
-            config,
-            DefaultAssignment::SetAsDefault(ProdDefaultPolicy::Deny),
-        )
-        .expect("conexão no cofre em memória");
-        Self {
-            gateway: Gateway::new(repo, cache),
-            _cache_dir: cache_dir,
-        }
-    }
-
     fn reader() -> Self {
-        Self::new(config_for("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD"))
+        gateway_with(vec![config(
+            "live",
+            Endpoint::live("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD"),
+        )])
     }
 
     fn ops() -> Self {
-        Self::new(config_for(
-            "DBGATE_LIVE_OPS_USER",
-            "DBGATE_LIVE_OPS_PASSWORD",
-        ))
+        gateway_with(vec![config(
+            "live",
+            Endpoint::live("DBGATE_LIVE_OPS_USER", "DBGATE_LIVE_OPS_PASSWORD"),
+        )])
     }
 
     async fn run(&self, request: ToolRequest) -> Result<ResultEnvelope> {
@@ -92,12 +45,13 @@ impl Live {
 
 /// Conexão fora do dbgate, para simular outra sessão do servidor.
 async fn raw_connection(user_var: &str, password_var: &str) -> MySqlConnection {
+    let endpoint = Endpoint::live(user_var, password_var);
     let options = MySqlConnectOptions::new()
-        .host(&env("DBGATE_LIVE_HOST"))
-        .port(env("DBGATE_LIVE_PORT").parse().expect("porta numérica"))
-        .username(&env(user_var))
-        .password(&env(password_var))
-        .database(&env("DBGATE_LIVE_DATABASE"));
+        .host(&endpoint.host)
+        .port(endpoint.port)
+        .username(&endpoint.user)
+        .password(&endpoint.password)
+        .database(&endpoint.database);
     MySqlConnection::connect_with(&options)
         .await
         .expect("conexão direta ao MySQL de teste")

@@ -141,6 +141,18 @@ fn monitoring_commands_map_to_their_request() {
 }
 
 #[test]
+fn mcp_accepts_a_locked_connection() {
+    let Command::Mcp(locked) = parse(&["mcp", "-c", "dev"]) else {
+        panic!("mcp deveria ser reconhecido");
+    };
+    let Command::Mcp(open) = parse(&["mcp"]) else {
+        panic!("mcp deveria ser reconhecido");
+    };
+    assert_eq!(locked.connection.as_deref(), Some("dev"));
+    assert_eq!(open.connection, None);
+}
+
+#[test]
 fn single_table_commands_map_to_their_request() {
     let (_, indexes) = read_request(parse(&["indexes", "orders"]));
     let (_, relations) = read_request(parse(&["relations", "orders"]));

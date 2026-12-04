@@ -179,6 +179,14 @@ impl SlowQueriesArgs {
     }
 }
 
+/// Argumentos de `dbgate mcp`.
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// Trava a sessão nesta conexão: as tools recusam qualquer outro apelido.
+    #[arg(short = 'c', long)]
+    pub connection: Option<String>,
+}
+
 /// Argumentos de `dbgate json-schema`.
 #[derive(Debug, Args)]
 pub struct JsonSchemaArgs {

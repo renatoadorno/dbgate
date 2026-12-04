@@ -69,6 +69,8 @@ pub enum ErrorCode {
     TableNotFound,
     /// Nenhuma fonte de catálogo ou monitoramento respondeu.
     SourceUnavailable,
+    /// O servidor MCP não conseguiu iniciar ou perdeu o transporte stdio.
+    McpServerError,
 }
 
 /// Envelope estruturado de erro seguro para exibição em JSON ou retorno a agentes.
@@ -318,6 +320,13 @@ pub enum DbgateError {
         /// Erro de cada fonte tentada, sanitizado.
         details: String,
     },
+
+    /// Falha do transporte ou do protocolo do servidor MCP.
+    #[error("Falha no servidor MCP: {details}")]
+    McpServerError {
+        /// Detalhe técnico do `rmcp`.
+        details: String,
+    },
 }
 
 /// Alias de resultado padrão do crate `dbgate`.
@@ -366,6 +375,7 @@ impl DbgateError {
             Self::ResultCacheError { .. } => ErrorCode::ResultCacheError,
             Self::TableNotFound { .. } => ErrorCode::TableNotFound,
             Self::SourceUnavailable { .. } => ErrorCode::SourceUnavailable,
+            Self::McpServerError { .. } => ErrorCode::McpServerError,
         }
     }
 
@@ -417,7 +427,8 @@ impl DbgateError {
             | Self::ResultNotFound { .. }
             | Self::ResultCacheError { .. }
             | Self::TableNotFound { .. }
-            | Self::SourceUnavailable { .. } => None,
+            | Self::SourceUnavailable { .. }
+            | Self::McpServerError { .. } => None,
         }
     }
 
@@ -488,7 +499,8 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::ResultNotFound
         | ErrorCode::ResultCacheError
         | ErrorCode::TableNotFound
-        | ErrorCode::SourceUnavailable => None,
+        | ErrorCode::SourceUnavailable
+        | ErrorCode::McpServerError => None,
     }
 }
 
@@ -546,7 +558,8 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::ResultNotFound
         | ErrorCode::ResultCacheError
         | ErrorCode::TableNotFound
-        | ErrorCode::SourceUnavailable => None,
+        | ErrorCode::SourceUnavailable
+        | ErrorCode::McpServerError => None,
     }
 }
 
@@ -590,6 +603,7 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedTableAccess
         | ErrorCode::BlockedLimitExceeded
         | ErrorCode::BlockedUnsafeRewrite
-        | ErrorCode::InteractiveCancelled => None,
+        | ErrorCode::InteractiveCancelled
+        | ErrorCode::McpServerError => None,
     }
 }

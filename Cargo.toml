@@ -17,7 +17,10 @@ globset = "0.4"
 inquire = "0.9"
 keyring = "4"
 owo-colors = "4"
+# `chrono` fora do rmcp: o dbgate já traz o seu, e o default do rmcp ainda arrasta o próprio.
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 rust_decimal = "1"
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sqlparser = { version = "0.64", features = ["visitor"] }
