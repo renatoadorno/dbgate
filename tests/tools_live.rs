@@ -439,6 +439,31 @@ async fn processlist_shows_other_sessions_with_masked_sql() {
 
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn processlist_warns_when_the_account_may_lack_process() {
+    let idle_only = || ToolRequest::ProcessList {
+        include_idle: false,
+    };
+    let without = Live::reader()
+        .run(idle_only())
+        .await
+        .expect("processlist sem PROCESS");
+    let with = Live::ops()
+        .run(idle_only())
+        .await
+        .expect("processlist com PROCESS");
+
+    let mentions_process = |envelope: &ResultEnvelope| {
+        envelope
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("`PROCESS`"))
+    };
+    assert!(mentions_process(&without), "{:?}", without.warnings);
+    assert!(!mentions_process(&with), "{:?}", with.warnings);
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn lock_waits_show_who_blocks_whom_with_masked_sql() {
     let mut holder = raw_connection("DBGATE_LIVE_RW_USER", "DBGATE_LIVE_RW_PASSWORD").await;
     let mut holding = holder.begin().await.expect("transação que segura a trava");

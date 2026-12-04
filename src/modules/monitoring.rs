@@ -8,7 +8,7 @@ use crate::core::model::{CellValue, QueryResultSet};
 use crate::db::catalog::CatalogQuery;
 use crate::db::identifiers::unqualified_table_name;
 use crate::modules::Session;
-use crate::modules::rows::{column_index, mask_sql_columns, retain_permitted_tables};
+use crate::modules::rows::{column_index, mask_sql_columns, retain_permitted_tables, with_warning};
 
 /// Processos do servidor, do mais antigo ao mais recente, sem a própria conexão.
 pub async fn process_list(session: &Session<'_>, include_idle: bool) -> Result<QueryResultSet> {
@@ -32,7 +32,33 @@ pub async fn process_list(session: &Session<'_>, include_idle: bool) -> Result<Q
     } else {
         without_idle(result)
     };
+    let result = if may_lack_process_privilege(session).await? {
+        with_warning(
+            result,
+            "A conta do banco pode não ter o privilégio `PROCESS`: sem ele, o MySQL mostra só as sessões do próprio usuário, e a lista pode sair vazia com o banco ocupado. (Privilégio recebido por role não aparece nesta checagem.)",
+        )
+    } else {
+        result
+    };
     Ok(mask_sql_columns(result, &["info"]))
+}
+
+/// Sem `PROCESS` a lista não falha: só encolhe para as sessões do próprio usuário, e sem a do
+/// dbgate e as ociosas sai vazia, igual à de um banco parado.
+async fn may_lack_process_privilege(session: &Session<'_>) -> Result<bool> {
+    const PROCESS_GRANT: &str = "SELECT COUNT(*) AS granted \
+         FROM information_schema.USER_PRIVILEGES \
+         WHERE PRIVILEGE_TYPE = 'PROCESS' AND GRANTEE = CONCAT('''', \
+             SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', \
+             SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
+
+    let found = session.catalog(&CatalogQuery::new(PROCESS_GRANT)).await?;
+    let granted = match found.rows.first().and_then(|row| row.first()) {
+        Some(CellValue::Int(count)) => *count > 0,
+        Some(CellValue::Uint(count)) => *count > 0,
+        _ => false,
+    };
+    Ok(!granted)
 }
 
 /// A lista de processos muda durante a leitura: uma sessão que passou no `WHERE` como ativa
