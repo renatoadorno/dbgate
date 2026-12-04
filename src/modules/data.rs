@@ -2,11 +2,11 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::core::error::Result;
-use crate::core::model::{CellValue, QueryResultSet};
+use crate::core::error::{DbgateError, Result};
+use crate::core::model::{CellValue, OutputPolicy, QueryResultSet};
 use crate::db::catalog::CatalogQuery;
 use crate::modules::Session;
-use crate::modules::rows::{column_index, with_warning};
+use crate::modules::rows::{TABLE_STATS_CACHE_WARNING, column_index, with_warning};
 
 /// Total de tabelas, views, tamanho e linhas estimadas do banco da conexão.
 pub async fn database_summary(session: &Session<'_>) -> Result<QueryResultSet> {
@@ -20,9 +20,8 @@ pub async fn database_summary(session: &Session<'_>) -> Result<QueryResultSet> {
          FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()";
 
     let summary = session.catalog(&CatalogQuery::new(SUMMARY)).await?;
-    let restricted =
-        !session.config().security.deny_tables.is_empty() || session.tables().has_allowlist();
-    if !restricted {
+    let summary = with_warning(summary, TABLE_STATS_CACHE_WARNING);
+    if !session.tables().hides_tables() {
         return Ok(summary);
     }
     Ok(with_warning(
@@ -48,10 +47,11 @@ pub async fn count_records(
     let result = session
         .catalog(&CatalogQuery::new(ESTIMATE).bind_text(name.as_str()))
         .await?;
-    Ok(with_warning(
+    let result = with_warning(
         result,
         "Estimativa das estatísticas do InnoDB: pode errar bastante em tabelas grandes ou recém-alteradas; views não têm estimativa.",
-    ))
+    );
+    Ok(with_warning(result, TABLE_STATS_CACHE_WARNING))
 }
 
 /// Colunas lidas do catálogo para montar o JSON Schema.
@@ -65,8 +65,6 @@ pub struct ColumnSpec {
     pub data_type: String,
     /// Aceita `NULL`.
     pub nullable: bool,
-    /// Tem `DEFAULT` declarado.
-    pub has_default: bool,
     /// Valor preenchido pelo servidor (`auto_increment` ou coluna gerada).
     pub server_generated: bool,
     /// Tamanho máximo em caracteres, para textos.
@@ -81,6 +79,8 @@ pub struct JsonSchemaParts {
     pub table: String,
     /// Documento JSON Schema (draft 2020-12).
     pub json_schema: Value,
+    /// Avisos sobre o documento, como descrições cortadas pelo orçamento.
+    pub warnings: Vec<String>,
     /// Linhas de exemplo lidas pelo Query Guard, quando pedidas.
     pub samples: Option<QueryResultSet>,
 }
@@ -92,8 +92,7 @@ pub async fn json_schema(
     samples: u64,
 ) -> Result<JsonSchemaParts> {
     const COLUMNS: &str = "SELECT COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type, \
-         DATA_TYPE AS data_type, IS_NULLABLE AS nullable, \
-         COLUMN_DEFAULT IS NOT NULL AS has_default, EXTRA AS extra, \
+         DATA_TYPE AS data_type, IS_NULLABLE AS nullable, EXTRA AS extra, \
          CHARACTER_MAXIMUM_LENGTH AS max_length, COLUMN_COMMENT AS comment \
          FROM information_schema.COLUMNS \
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
@@ -103,7 +102,8 @@ pub async fn json_schema(
         .catalog(&CatalogQuery::new(COLUMNS).bind_text(name.as_str()))
         .await?;
     let specs = column_specs(&columns);
-    let json_schema = build_json_schema(name.as_str(), &specs);
+    let (json_schema, warnings) =
+        json_schema_within_budget(name.as_str(), specs, &session.config().output)?;
 
     let sample_rows = if samples == 0 {
         None
@@ -115,8 +115,66 @@ pub async fn json_schema(
     Ok(JsonSchemaParts {
         table: name.as_str().to_string(),
         json_schema,
+        warnings,
         samples: sample_rows,
     })
+}
+
+/// O documento não passa pelo Output Engine: os comentários das colunas seguem o teto de
+/// `max_cell_chars` e o todo, o de `max_payload_bytes`, como as linhas de um resultado.
+pub fn json_schema_within_budget(
+    table: &str,
+    specs: Vec<ColumnSpec>,
+    output: &OutputPolicy,
+) -> Result<(Value, Vec<String>)> {
+    let mut shortened = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let comment = shorten(&spec.comment, output.max_cell_chars);
+        shortened.push(ColumnSpec { comment, ..spec });
+    }
+    let schema = build_json_schema(table, &shortened);
+    if serialized_len(&schema) <= output.max_payload_bytes {
+        return Ok((schema, Vec::new()));
+    }
+
+    let mut bare = Vec::with_capacity(shortened.len());
+    for spec in shortened {
+        bare.push(ColumnSpec {
+            comment: String::new(),
+            ..spec
+        });
+    }
+    let schema = build_json_schema(table, &bare);
+    let size = serialized_len(&schema);
+    if size <= output.max_payload_bytes {
+        return Ok((
+            schema,
+            vec![format!(
+                "Descrições das colunas omitidas: com elas o documento passaria de {} bytes (`max_payload_bytes`).",
+                output.max_payload_bytes
+            )],
+        ));
+    }
+    Err(DbgateError::invalid_input(
+        format!(
+            "O JSON Schema de `{table}` tem {size} bytes e passa do orçamento de {} bytes (`max_payload_bytes`).",
+            output.max_payload_bytes
+        ),
+        Some("Use `schema <tabela>` (tool `get_table_schema`), que pagina as colunas."),
+    ))
+}
+
+fn shorten(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(max_chars).collect();
+    cut.push('…');
+    cut
+}
+
+fn serialized_len(value: &Value) -> usize {
+    value.to_string().len()
 }
 
 fn column_specs(columns: &QueryResultSet) -> Vec<ColumnSpec> {
@@ -129,7 +187,6 @@ fn column_specs(columns: &QueryResultSet) -> Vec<ColumnSpec> {
             column_type: row.text("column_type").to_string(),
             data_type: row.text("data_type").to_string(),
             nullable: row.text("nullable").eq_ignore_ascii_case("YES"),
-            has_default: matches!(row.cell("has_default"), Some(CellValue::Int(1))),
             server_generated: extra.contains("auto_increment") || extra.contains("generated"),
             max_length: match row.cell("max_length") {
                 Some(CellValue::Int(value)) => u64::try_from(*value).ok(),
@@ -160,15 +217,14 @@ impl CatalogRow<'_> {
     }
 }
 
-/// Documento JSON Schema que descreve as linhas como o dbgate as entrega.
+/// Documento JSON Schema que descreve as linhas como o dbgate as entrega: toda linha traz
+/// todas as colunas (as nulas como `null`), por isso todas são obrigatórias.
 pub fn build_json_schema(table: &str, columns: &[ColumnSpec]) -> Value {
     let mut properties = Map::new();
-    let mut required = Vec::new();
+    let mut required = Vec::with_capacity(columns.len());
     for column in columns {
         properties.insert(column.name.clone(), Value::Object(column_property(column)));
-        if !column.nullable && !column.has_default && !column.server_generated {
-            required.push(Value::String(column.name.clone()));
-        }
+        required.push(Value::String(column.name.clone()));
     }
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -201,11 +257,23 @@ fn column_property(column: &ColumnSpec) -> Map<String, Value> {
             property.insert("format".to_string(), json!("date"));
             Some("string")
         }
+        // `format: time` e `date-time` exigem fuso (RFC 3339), que só o TIMESTAMP traz; TIME
+        // ainda passa de 24 h e pode ser negativo.
         "time" => {
-            property.insert("format".to_string(), json!("time"));
+            property.insert(
+                "pattern".to_string(),
+                json!(r"^-?\d{2,3}:\d{2}:\d{2}(\.\d+)?$"),
+            );
             Some("string")
         }
-        "datetime" | "timestamp" => {
+        "datetime" => {
+            property.insert(
+                "pattern".to_string(),
+                json!(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$"),
+            );
+            Some("string")
+        }
+        "timestamp" => {
             property.insert("format".to_string(), json!("date-time"));
             Some("string")
         }
@@ -239,6 +307,9 @@ fn column_property(column: &ColumnSpec) -> Map<String, Value> {
         property.insert("type".to_string(), type_value);
     }
     property.insert("x-mysql-type".to_string(), json!(column.column_type));
+    if column.server_generated {
+        property.insert("readOnly".to_string(), json!(true));
+    }
     if !column.comment.is_empty() {
         property.insert("description".to_string(), json!(column.comment));
     }

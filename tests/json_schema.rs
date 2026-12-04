@@ -1,4 +1,6 @@
-use dbgate::modules::data::{ColumnSpec, build_json_schema};
+use dbgate::core::error::ErrorCode;
+use dbgate::core::model::OutputPolicy;
+use dbgate::modules::data::{ColumnSpec, build_json_schema, json_schema_within_budget};
 use serde_json::json;
 
 fn spec(name: &str, column_type: &str, data_type: &str) -> ColumnSpec {
@@ -7,7 +9,6 @@ fn spec(name: &str, column_type: &str, data_type: &str) -> ColumnSpec {
         column_type: column_type.to_string(),
         data_type: data_type.to_string(),
         nullable: false,
-        has_default: false,
         server_generated: false,
         max_length: None,
         comment: String::new(),
@@ -46,6 +47,8 @@ fn types_follow_how_dbgate_delivers_values() {
         &[
             spec("total", "decimal(10,2)", "decimal"),
             spec("created", "datetime", "datetime"),
+            spec("synced", "timestamp", "timestamp"),
+            spec("lasted", "time", "time"),
             spec("day", "date", "date"),
             spec("payload", "json", "json"),
             spec("raw", "blob", "blob"),
@@ -56,7 +59,14 @@ fn types_follow_how_dbgate_delivers_values() {
 
     assert_eq!(props["total"]["type"], json!("string"));
     assert_eq!(props["total"]["format"], json!("decimal"));
-    assert_eq!(props["created"]["format"], json!("date-time"));
+    assert!(
+        props["created"].get("format").is_none(),
+        "DATETIME sai sem fuso; `date-time` exige: {}",
+        props["created"]
+    );
+    assert!(props["created"]["pattern"].is_string());
+    assert_eq!(props["synced"]["format"], json!("date-time"));
+    assert!(props["lasted"].get("format").is_none());
     assert_eq!(props["day"]["format"], json!("date"));
     assert!(
         props["payload"].get("type").is_none(),
@@ -81,25 +91,65 @@ fn enum_values_keep_escaped_quotes() {
 }
 
 #[test]
-fn required_skips_nullable_defaulted_and_generated_columns() {
+fn every_row_brings_every_column_and_generated_ones_are_read_only() {
     let mut nullable = spec("nickname", "varchar(20)", "varchar");
     nullable.nullable = true;
-    let mut defaulted = spec("status", "varchar(10)", "varchar");
-    defaulted.has_default = true;
     let mut generated = spec("id", "int", "int");
     generated.server_generated = true;
 
     let schema = build_json_schema(
         "t",
-        &[
-            generated,
-            spec("email", "varchar(80)", "varchar"),
-            nullable,
-            defaulted,
-        ],
+        &[generated, spec("email", "varchar(80)", "varchar"), nullable],
     );
 
-    assert_eq!(schema["required"], json!(["email"]));
+    assert_eq!(schema["required"], json!(["id", "email", "nickname"]));
+    assert_eq!(schema["properties"]["id"]["readOnly"], json!(true));
+    assert!(schema["properties"]["email"].get("readOnly").is_none());
     assert_eq!(schema["additionalProperties"], json!(false));
     assert_eq!(schema["title"], json!("t"));
+}
+
+fn commented_columns(count: usize, comment_chars: usize) -> Vec<ColumnSpec> {
+    let mut specs = Vec::with_capacity(count);
+    for idx in 0..count {
+        let mut column = spec(&format!("c{idx}"), "int", "int");
+        column.comment = "x".repeat(comment_chars);
+        specs.push(column);
+    }
+    specs
+}
+
+#[test]
+fn long_comments_are_cut_to_the_cell_limit() {
+    let output = OutputPolicy {
+        max_cell_chars: 10,
+        ..OutputPolicy::default()
+    };
+
+    let (schema, warnings) =
+        json_schema_within_budget("t", commented_columns(1, 50), &output).expect("cabe");
+
+    assert_eq!(
+        schema["properties"]["c0"]["description"],
+        json!(format!("{}…", "x".repeat(10)))
+    );
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn oversized_schema_drops_descriptions_then_refuses() {
+    let output = OutputPolicy {
+        max_cell_chars: 1000,
+        max_payload_bytes: 4000,
+        ..OutputPolicy::default()
+    };
+
+    let (schema, warnings) = json_schema_within_budget("t", commented_columns(20, 500), &output)
+        .expect("sem descrições");
+    assert!(schema["properties"]["c0"].get("description").is_none());
+    assert_eq!(warnings.len(), 1);
+
+    let err = json_schema_within_budget("t", commented_columns(400, 0), &output)
+        .expect_err("nem sem descrições cabe");
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
 }

@@ -37,7 +37,7 @@ pub struct ValueRedactionRule {
 }
 
 /// Parâmetros de pool e timeouts de rede e execução.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PoolConfig {
     /// Quantidade máxima de conexões abertas simultaneamente.
     pub max_connections: u32,

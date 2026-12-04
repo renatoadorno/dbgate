@@ -7,6 +7,7 @@ use crate::core::model::{CellValue, ConnectionConfig, QueryResultSet};
 use crate::db::catalog::CatalogQuery;
 use crate::db::identifiers::{RequestedTable, TableName};
 use crate::db::mysql::MysqlPoolManager;
+use crate::modules::views::check_view_sources;
 use crate::security::tables::TablePolicy;
 use crate::security::{GuardDecision, QueryGuard, TableRef};
 
@@ -48,9 +49,11 @@ impl<'a> Session<'a> {
         QueryGuard::validate_readonly(sql, &self.config.security, self.ctx, limit)
     }
 
-    /// Valida no Query Guard e executa; é o único caminho para SQL montado com entrada externa.
+    /// Valida no Query Guard, confere as views citadas e executa; é o único caminho para SQL
+    /// montado com entrada externa.
     pub async fn guarded(&self, sql: &str, limit: Option<u64>) -> Result<QueryResultSet> {
         let decision = self.validate(sql, limit)?;
+        check_view_sources(self, &decision.referenced_tables).await?;
         self.pools.execute_readonly(self.config, &decision).await
     }
 

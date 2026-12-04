@@ -72,9 +72,9 @@ impl TablePolicy {
         self.check(&table_ref).is_ok()
     }
 
-    /// Indica se há lista permitida restringindo as tabelas.
-    pub fn has_allowlist(&self) -> bool {
-        self.allow.is_some()
+    /// Indica se a política esconde alguma tabela (`deny_tables` ou `allow_tables`).
+    pub fn hides_tables(&self) -> bool {
+        !self.deny.is_empty() || self.allow.is_some()
     }
 }
 

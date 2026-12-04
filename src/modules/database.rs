@@ -37,12 +37,16 @@ pub async fn explain(session: &Session<'_>, sql: &str) -> Result<QueryResultSet>
     Ok(QueryResultSet { warnings, ..plan })
 }
 
-/// Alertas de custo lidos do `EXPLAIN` tradicional (5.7 e 8.0).
+/// Alertas de custo lidos do `EXPLAIN` tradicional (5.7 e 8.0). O guard não aceita
+/// `EXPLAIN FORMAT=...`, então o formato segue a variável `explain_format` do servidor.
 fn plan_warnings(plan: &QueryResultSet) -> Vec<String> {
     let (Some(table_idx), Some(type_idx)) =
         (column_index(plan, "table"), column_index(plan, "type"))
     else {
-        return Vec::new();
+        return vec![
+            "O servidor devolveu o plano fora do formato tradicional (`explain_format`): os alertas de custo não foram calculados."
+                .to_string(),
+        ];
     };
     let rows_idx = column_index(plan, "rows");
     let extra_idx = column_index(plan, "Extra");

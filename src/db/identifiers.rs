@@ -65,6 +65,36 @@ pub fn quote_identifier(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
+/// Nome da tabela sem schema nem crases. O MySQL 5.7 grava `` `app`.`orders` `` em
+/// `INNODB_LOCKS` (com sufixo de partição, se houver); o 8.0 grava só `orders`, que volta igual.
+pub fn unqualified_table_name(raw: &str) -> String {
+    let mut parts = Vec::new();
+    let mut chars = raw.trim().chars().peekable();
+    while chars.peek() == Some(&'`') {
+        chars.next();
+        let mut part = String::new();
+        loop {
+            match chars.next() {
+                Some('`') if chars.peek() == Some(&'`') => {
+                    chars.next();
+                    part.push('`');
+                }
+                Some('`') | None => break,
+                Some(other) => part.push(other),
+            }
+        }
+        parts.push(part);
+        if chars.peek() != Some(&'.') {
+            break;
+        }
+        chars.next();
+    }
+    match parts.pop() {
+        Some(table) => table,
+        None => raw.to_string(),
+    }
+}
+
 fn invalid_table(raw: &str, reason: &str) -> DbgateError {
     DbgateError::invalid_input(
         format!("Tabela \"{}\" inválida: {reason}.", raw.trim()),

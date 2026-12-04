@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use dbgate::core::context::ExecutionContext;
 use dbgate::core::error::{ErrorCode, Result};
+use dbgate::core::model::ProdDefaultPolicy;
 use dbgate::modules::{TableListing, ToolRequest};
 use dbgate::output::ResultEnvelope;
 use serde_json::{Value, json};
@@ -139,6 +140,7 @@ async fn tables_listing_hides_denied_tables_and_filters_by_glob() {
     assert_eq!(
         column(&all, "table_name"),
         [
+            json!("audit_log"),
             json!("customers"),
             json!("orders"),
             json!("samples"),
@@ -258,12 +260,24 @@ async fn summary_and_counts_respect_the_policy() {
         .expect_err("tabela negada");
 
     assert_eq!(column(&summary, "database_name"), [json!("app")]);
-    assert_eq!(column(&summary, "tables"), [json!(4)]);
+    assert_eq!(column(&summary, "tables"), [json!(6)]);
     assert_eq!(column(&summary, "views"), [json!(1)]);
-    assert_eq!(summary.warnings.len(), 1, "a política restringe tabelas");
+    assert_eq!(
+        summary.warnings.len(),
+        2,
+        "cache de estatísticas e política: {:?}",
+        summary.warnings
+    );
     assert_eq!(column(&exact, "total"), [json!(3)]);
     assert_eq!(column_names(&estimate), ["estimated_total"]);
-    assert_eq!(estimate.warnings.len(), 1);
+    assert!(
+        estimate
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("information_schema_stats_expiry")),
+        "{:?}",
+        estimate.warnings
+    );
     assert_eq!(blocked.code(), ErrorCode::BlockedTableAccess);
 }
 
@@ -321,11 +335,11 @@ async fn json_schema_maps_column_types_and_redacts_samples() {
     let props = &report.json_schema["properties"];
     assert_eq!(props["is_vip"]["type"], json!("boolean"));
     assert_eq!(props["status"]["enum"], json!(["active", "blocked"]));
-    assert_eq!(props["created_at"]["format"], json!("date-time"));
+    assert!(props["created_at"]["pattern"].is_string());
     assert_eq!(props["api_token"]["type"], json!(["string", "null"]));
     assert_eq!(
         report.json_schema["required"],
-        json!(["id", "email", "created_at"])
+        json!(["id", "email", "status", "is_vip", "created_at", "api_token"])
     );
 
     let Some(samples) = report.samples else {
@@ -384,34 +398,42 @@ async fn relations_show_both_directions_without_denied_tables() {
 async fn processlist_shows_other_sessions_with_masked_sql() {
     let mut other = raw_connection("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD").await;
     let sleeping = tokio::spawn(async move {
-        sqlx::query("SELECT SLEEP(2) AS waited, 'cartão 4111 1111 1111 1111' AS note")
+        sqlx::query("SELECT SLEEP(3) AS waited, 'cartão 4111 1111 1111 1111' AS note")
             .fetch_all(&mut other)
             .await
     });
-    tokio::time::sleep(Duration::from_millis(400)).await;
 
-    let processes = Live::ops()
-        .run(ToolRequest::ProcessList {
-            include_idle: false,
-        })
-        .await
-        .expect("processlist");
+    let ops = Live::ops();
+    let mut seen = Vec::new();
+    for _ in 0..25 {
+        let processes = ops
+            .run(ToolRequest::ProcessList {
+                include_idle: false,
+            })
+            .await
+            .expect("processlist");
+        assert!(
+            !column(&processes, "command").contains(&json!("Sleep")),
+            "conexões ociosas ficam de fora sem `include_idle`"
+        );
+        let info = column(&processes, "info");
+        for query in texts(&info) {
+            assert!(!query.contains("4111"), "literal vazou: {query}");
+            seen.push(query.to_string());
+        }
+        if seen.iter().any(|query| query.contains("SLEEP(?)")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     sleeping
         .await
         .expect("tarefa da outra sessão")
         .expect("SLEEP na outra sessão");
 
-    let info = column(&processes, "info");
-    let queries = texts(&info);
-    let mut masked = false;
-    for query in &queries {
-        assert!(!query.contains("4111"), "literal vazou: {query}");
-        masked |= query.contains("SLEEP(?)");
-    }
-    assert!(masked, "a consulta da outra sessão sumiu: {queries:?}");
     assert!(
-        !column(&processes, "command").contains(&json!("Sleep")),
-        "conexões ociosas ficam de fora sem `include_idle`"
+        seen.iter().any(|query| query.contains("SLEEP(?)")),
+        "a consulta da outra sessão não apareceu: {seen:?}"
     );
 }
 
@@ -433,9 +455,16 @@ async fn lock_waits_show_who_blocks_whom_with_masked_sql() {
             .await?;
         tx.rollback().await
     });
-    tokio::time::sleep(Duration::from_millis(400)).await;
 
-    let waits = Live::ops().run(ToolRequest::LockWaits).await;
+    let ops = Live::ops();
+    let mut waits = ops.run(ToolRequest::LockWaits).await;
+    for _ in 0..50 {
+        if matches!(&waits, Ok(found) if found.returned_rows > 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waits = ops.run(ToolRequest::LockWaits).await;
+    }
     holding.rollback().await.expect("libera a trava");
     waiting
         .await
@@ -537,22 +566,154 @@ async fn maintenance_diagnostics_find_redundant_and_unused_indexes() {
             "tabela negada no diagnóstico"
         );
     }
-    let (mut restart_warning, mut omitted_warning) = (false, false);
+    let (mut restart_warning, mut policy_warning) = (false, false);
     for warning in &unused.warnings {
         restart_warning |= warning.contains("restart");
-        omitted_warning |= warning.contains("fora da política");
+        policy_warning |= warning.contains("esconde tabelas");
     }
     assert!(restart_warning, "{:?}", unused.warnings);
     assert!(
-        omitted_warning,
-        "o índice de `vault_secrets` sai com aviso: {:?}",
+        policy_warning,
+        "a política com `deny_tables` sempre avisa: {:?}",
         unused.warnings
     );
-    for table in column(&fragmented, "table_name") {
-        assert_ne!(
-            table,
-            json!("vault_secrets"),
-            "tabela negada no diagnóstico"
-        );
+    let fragmented_tables = column(&fragmented, "table_name");
+    assert!(
+        fragmented_tables.contains(&json!("audit_log")),
+        "o seed deixa `audit_log` fragmentada: {fragmented_tables:?}"
+    );
+    assert!(
+        !fragmented_tables.contains(&json!("audit_secrets")),
+        "tabela negada no diagnóstico"
+    );
+    let audit = row_where(&fragmented, "table_name", "audit_log");
+    assert!(cell(&fragmented, audit, "free_mb").as_f64() > Some(0.0));
+    assert!(
+        fragmented
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("information_schema_stats_expiry")),
+        "{:?}",
+        fragmented.warnings
+    );
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn views_answer_for_the_tables_they_read() {
+    let through_view = || ToolRequest::Query {
+        sql: "SELECT email FROM vip_customers".to_string(),
+        limit: None,
+    };
+
+    // `ops` tem `SHOW VIEW`: a view sobre `customers` passa enquanto `customers` é permitida.
+    let open = Live::ops()
+        .run(through_view())
+        .await
+        .expect("view sobre tabela permitida");
+    // `ro` não tem: sem ver as tabelas de origem, o dbgate não arrisca.
+    let unverifiable = Live::reader()
+        .run(through_view())
+        .await
+        .expect_err("view sem dependências visíveis");
+
+    let mut hiding = config(
+        "live",
+        Endpoint::live("DBGATE_LIVE_OPS_USER", "DBGATE_LIVE_OPS_PASSWORD"),
+    );
+    hiding.security.deny_tables.push("customers".to_string());
+    let hiding = gateway_with(vec![hiding]);
+    let ctx = ExecutionContext::mcp();
+    let query = hiding.run(through_view()).await;
+    let count = hiding
+        .run(ToolRequest::CountRecords {
+            table: "vip_customers".to_string(),
+            estimate: false,
+        })
+        .await;
+    let samples = hiding
+        .gateway
+        .json_schema(&ctx, None, "vip_customers", 3)
+        .await;
+    hiding.gateway.close().await;
+
+    assert_eq!(open.returned_rows, 1);
+    assert_eq!(unverifiable.code(), ErrorCode::BlockedTableAccess);
+    assert!(
+        unverifiable.to_string().contains("SHOW VIEW"),
+        "{unverifiable}"
+    );
+    for (what, outcome) in [
+        ("query", query.map(drop)),
+        ("count", count.map(drop)),
+        ("json-schema", samples.map(drop)),
+    ] {
+        let Err(err) = outcome else {
+            panic!("{what} leu `customers` pela view");
+        };
+        assert_eq!(err.code(), ErrorCode::BlockedTableAccess, "{what}: {err}");
     }
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn year_columns_and_expressions_come_as_numbers() {
+    let live = Live::reader();
+
+    let cast = live
+        .run(ToolRequest::Query {
+            sql: "SELECT CAST(2026 AS YEAR) AS fiscal".to_string(),
+            limit: None,
+        })
+        .await
+        .expect("YEAR de expressão");
+    let report = live
+        .gateway
+        .json_schema(&ExecutionContext::mcp(), None, "audit_log", 1)
+        .await;
+    live.gateway.close().await;
+    let report = report.expect("amostra com coluna YEAR");
+
+    assert_eq!(column(&cast, "fiscal"), [json!(2026)]);
+    assert_eq!(
+        report.json_schema["properties"]["fiscal"]["type"],
+        json!("integer")
+    );
+    let Some(samples) = report.samples else {
+        panic!("a amostra foi pedida");
+    };
+    assert_eq!(column(&samples, "fiscal"), [json!(2026)]);
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn edited_connection_takes_effect_in_a_running_server() {
+    let live = Live::reader();
+    let ctx = ExecutionContext::mcp();
+    let who = ToolRequest::Query {
+        sql: "SELECT CURRENT_USER() AS who".to_string(),
+        limit: None,
+    };
+
+    let before = live.gateway.run(&ctx, None, &who).await;
+    let edited = config(
+        "live",
+        Endpoint::live("DBGATE_LIVE_OPS_USER", "DBGATE_LIVE_OPS_PASSWORD"),
+    );
+    live.gateway
+        .repository()
+        .update(edited, ProdDefaultPolicy::Deny)
+        .expect("`conn edit` com o servidor aberto");
+    let after = live.gateway.run(&ctx, None, &who).await;
+    live.gateway.close().await;
+
+    let before = before.expect("antes da edição").envelope;
+    let after = after.expect("depois da edição").envelope;
+    let user = |envelope: &ResultEnvelope| column(envelope, "who")[0].clone();
+    assert_eq!(user(&before), json!("ro@%"));
+    assert_eq!(
+        user(&after),
+        json!("ops@%"),
+        "o pool antigo seguiu com o usuário de antes"
+    );
 }

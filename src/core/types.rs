@@ -454,7 +454,7 @@ impl fmt::Display for Environment {
 }
 
 /// Modo TLS da conexão MySQL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ValueEnum, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TlsMode {
     /// Sem criptografia TLS.

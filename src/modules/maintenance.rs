@@ -5,7 +5,7 @@ use crate::core::error::Result;
 use crate::core::model::QueryResultSet;
 use crate::db::catalog::CatalogQuery;
 use crate::modules::Session;
-use crate::modules::rows::{retain_permitted_tables, with_warning};
+use crate::modules::rows::{TABLE_STATS_CACHE_WARNING, retain_permitted_tables, with_warning};
 
 /// Tabelas com espaço livre reaproveitável, da que mais desperdiça à que menos.
 pub async fn fragmented_tables(session: &Session<'_>) -> Result<QueryResultSet> {
@@ -18,11 +18,8 @@ pub async fn fragmented_tables(session: &Session<'_>) -> Result<QueryResultSet> 
          ORDER BY DATA_FREE DESC";
 
     let result = session.catalog(&CatalogQuery::new(FRAGMENTED)).await?;
-    Ok(retain_permitted_tables(
-        result,
-        &["table_name"],
-        session.tables(),
-    ))
+    let result = retain_permitted_tables(result, &["table_name"], session.tables());
+    Ok(with_warning(result, TABLE_STATS_CACHE_WARNING))
 }
 
 /// Índices sem nenhuma leitura registrada desde o último restart do servidor.

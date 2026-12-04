@@ -1,6 +1,6 @@
 use dbgate::core::error::ErrorCode;
-use dbgate::core::model::{CellValue, ColumnMeta, QueryResultSet, SecurityPolicy};
-use dbgate::db::identifiers::{RequestedTable, quote_identifier};
+use dbgate::core::model::{BytePreview, CellValue, ColumnMeta, QueryResultSet, SecurityPolicy};
+use dbgate::db::identifiers::{RequestedTable, quote_identifier, unqualified_table_name};
 use dbgate::modules::inspection::table_filter_pattern;
 use dbgate::modules::rows::{mask_sql_columns, retain_permitted_tables, stack_by_table};
 use dbgate::security::TableRef;
@@ -75,6 +75,33 @@ fn truncated_literal_hides_the_rest() {
 }
 
 #[test]
+fn comments_are_dropped_and_cannot_unmask_what_follows() {
+    assert_eq!(
+        mask_literals("SELECT /* fix ` */ * FROM t WHERE pw = 'hunter2' AND cpf = 12345678900"),
+        "SELECT   * FROM t WHERE pw = ? AND cpf = ?"
+    );
+    assert_eq!(mask_literals("SELECT 1 /* senha=hunter2 */"), "SELECT ?  ");
+    assert_eq!(
+        mask_literals("# token abc123\nSELECT 2 -- cpf 123"),
+        " \nSELECT ?  "
+    );
+    assert_eq!(
+        mask_literals("UPDATE t SET a = 1--1"),
+        "UPDATE t SET a = ?--?",
+        "`--` sem espaço é subtração no MySQL"
+    );
+    assert_eq!(mask_literals("SELECT 1 /* sem fim 'x"), "SELECT ?  ");
+}
+
+#[test]
+fn unclosed_identifier_hides_the_rest() {
+    assert_eq!(
+        mask_literals("SELECT `col FROM t WHERE pw = 'hunter2'"),
+        "SELECT ?"
+    );
+}
+
+#[test]
 fn table_names_are_validated_before_reaching_sql() {
     assert_eq!(
         RequestedTable::parse("  orders ")
@@ -86,6 +113,17 @@ fn table_names_are_validated_before_reaching_sql() {
         let err = RequestedTable::parse(invalid).expect_err("nome inválido deveria falhar");
         assert_eq!(err.code(), ErrorCode::InvalidInput, "entrada: {invalid:?}");
     }
+}
+
+#[test]
+fn locked_table_names_lose_schema_and_quotes() {
+    assert_eq!(unqualified_table_name("orders"), "orders");
+    assert_eq!(unqualified_table_name("`app`.`orders`"), "orders");
+    assert_eq!(
+        unqualified_table_name("`app`.`orders` /* Partition `p0` */"),
+        "orders"
+    );
+    assert_eq!(unqualified_table_name("`app`.`odd``name`"), "odd`name");
 }
 
 #[test]
@@ -140,7 +178,24 @@ fn catalog_rows_of_denied_tables_are_dropped_with_warning() {
 }
 
 #[test]
-fn nothing_dropped_means_no_warning() {
+fn policy_warning_does_not_depend_on_what_was_dropped() {
+    let policy = policy_denying(&["vault_*"]);
+    let hit = result(&["table_name"], vec![vec![text("vault_keys")]]);
+    let miss = result(&["table_name"], Vec::new());
+
+    let hit = retain_permitted_tables(hit, &["table_name"], &policy);
+    let miss = retain_permitted_tables(miss, &["table_name"], &policy);
+
+    assert!(hit.rows.is_empty());
+    assert_eq!(
+        hit.warnings, miss.warnings,
+        "o aviso não pode revelar se uma tabela negada casou com o filtro"
+    );
+    assert_eq!(miss.warnings.len(), 1);
+}
+
+#[test]
+fn open_policy_means_no_warning() {
     let listing = result(&["table_name"], vec![vec![text("orders")]]);
     let filtered = retain_permitted_tables(listing, &["table_name"], &policy_denying(&[]));
     assert_eq!(filtered.rows.len(), 1);
@@ -197,16 +252,24 @@ fn several_tables_are_stacked_with_their_name_first() {
 fn only_named_sql_columns_are_masked() {
     let processes = result(
         &["user", "info"],
-        vec![vec![
-            text("app'1"),
-            text("SELECT * FROM t WHERE token = 'abc'"),
-        ]],
+        vec![
+            vec![text("app'1"), text("SELECT * FROM t WHERE token = 'abc'")],
+            vec![
+                text("app"),
+                CellValue::Bytes(BytePreview::from_slice(b"pw='\xff'")),
+            ],
+        ],
     );
 
     let masked = mask_sql_columns(processes, &["info"]);
 
     assert_eq!(
-        masked.rows,
-        vec![vec![text("app'1"), text("SELECT * FROM t WHERE token = ?")]]
+        masked.rows[0],
+        vec![text("app'1"), text("SELECT * FROM t WHERE token = ?")]
+    );
+    assert!(
+        matches!(&masked.rows[1][1], CellValue::String(text) if !text.contains("pw")),
+        "SQL fora de UTF-8 não pode sair em hex: {:?}",
+        masked.rows[1][1]
     );
 }

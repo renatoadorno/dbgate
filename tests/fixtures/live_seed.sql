@@ -58,11 +58,37 @@ INSERT INTO app.orders VALUES
 
 INSERT INTO app.vault_secrets VALUES (1, 1, 'nunca-aparece');
 
+-- `fiscal` cobre o tipo YEAR. A exclusão em massa deixa espaço livre (`DATA_FREE`) para o
+-- diagnóstico de fragmentação, numa tabela permitida e numa negada; o `ANALYZE` renova o
+-- cache de estatísticas do 8.0.
+CREATE TABLE app.audit_log (
+    id INT PRIMARY KEY,
+    fiscal YEAR NOT NULL DEFAULT 2026,
+    pad CHAR(255) NOT NULL DEFAULT ''
+);
+CREATE TABLE app.audit_secrets LIKE app.audit_log;
+INSERT INTO app.audit_log (id)
+SELECT a.n + 10 * b.n + 100 * c.n + 1000 * d.n
+FROM (SELECT 0 AS n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a,
+     (SELECT 0 AS n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) b,
+     (SELECT 0 AS n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) c,
+     (SELECT 0 AS n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5) d;
+INSERT INTO app.audit_secrets SELECT * FROM app.audit_log;
+DELETE FROM app.audit_log WHERE id >= 100;
+DELETE FROM app.audit_secrets WHERE id >= 100;
+ANALYZE TABLE app.audit_log, app.audit_secrets;
+
 CREATE USER 'ro'@'%' IDENTIFIED BY 'ro-live-pass';
 GRANT SELECT ON app.* TO 'ro'@'%';
 
 CREATE USER 'ops'@'%' IDENTIFIED BY 'ops-live-pass';
 GRANT SELECT ON app.* TO 'ops'@'%';
+-- Com `SHOW VIEW` o dbgate enxerga as tabelas de origem das views; o `ro` fica sem.
+GRANT SHOW VIEW ON app.* TO 'ops'@'%';
 GRANT PROCESS ON *.* TO 'ops'@'%';
 GRANT SELECT ON performance_schema.* TO 'ops'@'%';
 GRANT SELECT, EXECUTE ON sys.* TO 'ops'@'%';

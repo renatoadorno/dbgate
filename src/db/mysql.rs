@@ -1,6 +1,7 @@
 //! Pool lazy MySQL com sessão `READ ONLY`, streaming limitado e `KILL QUERY` em timeout.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -53,6 +54,23 @@ pub fn build_connect_options(config: &ConnectionConfig) -> MySqlConnectOptions {
 struct ManagedPool {
     pool: MySqlPool,
     max_exec_time_unsupported: Arc<AtomicBool>,
+    fingerprint: u64,
+}
+
+/// Resume tudo o que o pool usa para conectar: um `conn edit` com o `dbgate mcp` aberto troca
+/// o pool em vez de seguir no servidor, usuário ou senha antigos.
+fn pool_fingerprint(config: &ConnectionConfig) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    config.host.as_str().hash(&mut hasher);
+    config.port.hash(&mut hasher);
+    config.user.as_str().hash(&mut hasher);
+    config.password.expose_secret().hash(&mut hasher);
+    config.database.as_str().hash(&mut hasher);
+    config.charset.hash(&mut hasher);
+    config.tls_mode.hash(&mut hasher);
+    config.ca_cert_path.hash(&mut hasher);
+    config.pool.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Gerenciador de pools MySQL sob demanda (lazy) em modo somente leitura.
@@ -172,22 +190,36 @@ impl MysqlPoolManager {
 
     async fn get_readonly_pool(&self, config: &ConnectionConfig) -> Result<ManagedPool> {
         let cache_key = format!("{}:ro", config.alias);
+        let fingerprint = pool_fingerprint(config);
 
         {
             let guard = self.pools.read().await;
-            if let Some(managed) = guard.get(&cache_key) {
+            if let Some(managed) = guard.get(&cache_key)
+                && managed.fingerprint == fingerprint
+            {
                 return Ok(managed.clone());
             }
         }
 
-        let managed = create_readonly_pool(config);
         let mut guard = self.pools.write().await;
-        let entry = guard.entry(cache_key).or_insert_with(|| managed.clone());
-        Ok(entry.clone())
+        if let Some(managed) = guard.get(&cache_key)
+            && managed.fingerprint == fingerprint
+        {
+            return Ok(managed.clone());
+        }
+        let managed = create_readonly_pool(config, fingerprint);
+        let replaced = guard.insert(cache_key, managed.clone());
+        drop(guard);
+
+        // Fecha em segundo plano: `close` espera as consultas em curso no pool antigo.
+        if let Some(stale) = replaced {
+            tokio::spawn(async move { stale.pool.close().await });
+        }
+        Ok(managed)
     }
 }
 
-fn create_readonly_pool(config: &ConnectionConfig) -> ManagedPool {
+fn create_readonly_pool(config: &ConnectionConfig, fingerprint: u64) -> ManagedPool {
     let options = build_connect_options(config);
     let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms);
     let idle_timeout = Duration::from_millis(config.pool.idle_timeout_ms);
@@ -221,6 +253,7 @@ fn create_readonly_pool(config: &ConnectionConfig) -> ManagedPool {
     ManagedPool {
         pool,
         max_exec_time_unsupported,
+        fingerprint,
     }
 }
 

@@ -77,9 +77,15 @@ fn decode_numeric_or_bool(row: &MySqlRow, idx: usize, type_name: &str) -> Option
         "BOOLEAN" => row.try_get::<bool, _>(idx).ok().map(CellValue::Bool),
         "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED" | "INT UNSIGNED"
         | "BIGINT UNSIGNED" => row.try_get::<u64, _>(idx).ok().map(CellValue::Uint),
-        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" => {
             row.try_get::<i64, _>(idx).ok().map(CellValue::Int)
         }
+        // O sqlx só aceita YEAR como inteiro sem sinal quando a coluna traz a flag UNSIGNED,
+        // que expressões como `CAST(x AS YEAR)` não trazem; o valor nunca é negativo.
+        "YEAR" => row
+            .try_get_unchecked::<u64, _>(idx)
+            .ok()
+            .map(CellValue::Uint),
         "FLOAT" => row
             .try_get::<f32, _>(idx)
             .ok()

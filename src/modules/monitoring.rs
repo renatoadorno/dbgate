@@ -4,10 +4,11 @@
 //! documentos que a redação por coluna não enxerga.
 
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::QueryResultSet;
+use crate::core::model::{CellValue, QueryResultSet};
 use crate::db::catalog::CatalogQuery;
+use crate::db::identifiers::unqualified_table_name;
 use crate::modules::Session;
-use crate::modules::rows::mask_sql_columns;
+use crate::modules::rows::{column_index, mask_sql_columns, retain_permitted_tables};
 
 /// Processos do servidor, do mais antigo ao mais recente, sem a própria conexão.
 pub async fn process_list(session: &Session<'_>, include_idle: bool) -> Result<QueryResultSet> {
@@ -26,7 +27,32 @@ pub async fn process_list(session: &Session<'_>, include_idle: bool) -> Result<Q
         CatalogQuery::new(INFORMATION_SCHEMA).bind_uint(idle),
     ];
     let result = session.first_available(&sources).await?;
+    let result = if include_idle {
+        result
+    } else {
+        without_idle(result)
+    };
     Ok(mask_sql_columns(result, &["info"]))
+}
+
+/// A lista de processos muda durante a leitura: uma sessão que passou no `WHERE` como ativa
+/// pode chegar já em `Sleep`, então o filtro se repete aqui.
+fn without_idle(result: QueryResultSet) -> QueryResultSet {
+    let Some(command) = column_index(&result, "command") else {
+        return result;
+    };
+    let mut rows = Vec::with_capacity(result.rows.len());
+    for row in result.rows {
+        let idle = matches!(row.get(command), Some(CellValue::String(name)) if name == "Sleep");
+        if !idle {
+            rows.push(row);
+        }
+    }
+    QueryResultSet {
+        row_count: rows.len(),
+        rows,
+        ..result
+    }
 }
 
 /// Transações esperando por trava e quem as bloqueia.
@@ -54,10 +80,30 @@ pub async fn lock_waits(session: &Session<'_>) -> Result<QueryResultSet> {
 
     let sources = [CatalogQuery::new(MYSQL_80), CatalogQuery::new(MYSQL_57)];
     let result = session.first_available(&sources).await?;
+    let result = retain_permitted_tables(
+        unqualified_locked_tables(result),
+        &["locked_table"],
+        session.tables(),
+    );
     Ok(mask_sql_columns(
         result,
         &["waiting_query", "blocking_query"],
     ))
+}
+
+/// Mesmo formato de `locked_table` nas duas versões, para a política casar o nome.
+fn unqualified_locked_tables(result: QueryResultSet) -> QueryResultSet {
+    let Some(locked) = column_index(&result, "locked_table") else {
+        return result;
+    };
+    let mut rows = Vec::with_capacity(result.rows.len());
+    for mut row in result.rows {
+        if let Some(CellValue::String(name)) = row.get(locked) {
+            row[locked] = CellValue::String(unqualified_table_name(name));
+        }
+        rows.push(row);
+    }
+    QueryResultSet { rows, ..result }
 }
 
 /// Formatos normalizados das consultas mais lentas do banco, pela latência média.

@@ -11,6 +11,7 @@ pub mod maintenance;
 pub mod monitoring;
 pub mod rows;
 mod session;
+mod views;
 
 pub use inspection::TableListing;
 pub use session::Session;
@@ -104,6 +105,9 @@ pub struct JsonSchemaReport {
     pub table: String,
     /// Documento JSON Schema (draft 2020-12).
     pub json_schema: Value,
+    /// Avisos sobre o documento.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Linhas de exemplo redigidas e dentro do orçamento.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub samples: Option<ResultEnvelope>,
@@ -185,6 +189,7 @@ impl<S: SecretStore> Gateway<S> {
             connection: config.alias.to_string(),
             table: parts.table,
             json_schema: parts.json_schema,
+            warnings: parts.warnings,
             samples,
         })
     }
