@@ -1,0 +1,95 @@
+# CLI
+
+Todo comando de leitura aceita duas opções:
+
+- `-c, --connection <apelido>`: escolhe a conexão. Omitida, vale a conexão padrão.
+- `-f, --format <formato>`: escolhe o formato da saída, descrito em [Formatos](#formatos).
+
+A opção global `--json` pede saída estruturada, inclusive nos erros. `dbgate <comando> --help` mostra todas as opções de cada comando.
+
+## Comandos
+
+**Consulta**
+- `query <sql>`: executa uma consulta de leitura. `--limit <n>` baixa o teto de linhas. `--dry-run` só valida no Query Guard, sem executar.
+- `explain <sql>`: mostra o plano da consulta que o dbgate de fato enviaria e alerta full table scan e junção sem índice. Passe só o `SELECT`, sem `EXPLAIN` na frente.
+- `results read <result_id>`: lê outra página de um resultado grande. Aceita `--offset <n>`, `--limit <n>` e `--columns a,b`.
+- `results clean`: apaga todos os resultados do cache.
+
+**Inspeção**
+- `tables`: lista tabelas e views. `--filter 'order*'` aceita glob ou trecho do nome. `--details` acrescenta engine, linhas estimadas, tamanho e comentário. `--verbose` mostra todos os campos úteis.
+- `schema <tabela>...`: colunas de até 20 tabelas. `--verbose` traz todos os campos de `information_schema.COLUMNS`.
+- `indexes <tabela>`: índices com as colunas na ordem, unicidade, tipo e cardinalidade.
+- `relations <tabela>`: chaves estrangeiras que saem da tabela e que apontam para ela.
+
+**Dados**
+- `summary`: total de tabelas e views, tamanho de dados e índices e linhas estimadas.
+- `count <tabela>`: `COUNT(*)` exato. `--estimate` usa as estatísticas do InnoDB e não varre a tabela.
+- `json-schema <tabela>`: JSON Schema (draft 2020-12) das linhas, com amostras mascaradas. `--samples <n>` muda a quantidade (padrão 3; 0 desliga).
+
+**Monitoramento**
+- `processlist`: processos do servidor, do mais antigo ao mais novo, com os literais do SQL trocados por `?`. `--all` inclui as conexões ociosas.
+- `locks`: transações esperando por trava, a tabela e quem bloqueia.
+- `slow-queries`: formatos de consulta com a maior latência média. `--limit <n>` muda a quantidade (padrão 10).
+
+**Manutenção (só diagnóstico)**
+- `fragmented`: tabelas com espaço livre reaproveitável.
+- `unused-indexes`: índices sem nenhuma leitura desde o último restart do servidor.
+- `redundant-indexes`: índices cobertos por outro índice.
+
+Os números de tamanho e linhas estimadas (`summary`, `tables --details`, `count --estimate`, `fragmented`) vêm do cache de estatísticas do MySQL 8.0 e podem estar até 24 h atrasados. `ANALYZE TABLE` atualiza esse cache.
+
+## Formatos
+
+- `table`: tabela legível. É o padrão no terminal.
+- `compact`: colunas uma vez e linhas como arrays, o formato que gasta menos tokens. É o padrão em pipe.
+- `json`: envelope indentado. É o padrão com `--json`.
+- `jsonl`, `csv` e `tsv`: para scripts e exportação.
+
+`--format` vence as outras regras. Nos formatos sem metadados (`table`, `csv`, `tsv` e `jsonl`), os avisos saem no stderr, prefixados por `!`, e o stdout fica limpo para o pipe. Quando o resultado é truncado, um desses avisos traz o comando pronto para ler a próxima página. `NO_COLOR` desliga as cores.
+
+## Resultados grandes
+
+Por padrão, uma resposta traz até 25 linhas e 16 KB, e cada célula de texto é cortada em 500 caracteres.
+
+Quando o resultado passa disso, a resposta traz `truncated: true`, `next_offset` e um `result_id`. O resultado completo, já mascarado, fica no cache por 30 minutos.
+
+```sh
+dbgate query "SELECT id, total FROM orders" --format compact
+dbgate results read 3f6c...e1 --offset 25 --limit 25 --columns id,total
+```
+
+O cache fica em `$XDG_CACHE_HOME/dbgate/results`. Sem essa variável, usa o diretório de cache do sistema, como `~/Library/Caches/dbgate/results` no macOS. O diretório tem permissão `0700` e teto de 128 MB. O dbgate apaga os resultados vencidos a cada execução.
+
+## Envelope de resposta
+
+Os formatos `compact` e `json` trazem:
+
+- `connection`, `columns` (`name` e `type`), `rows`;
+- `total_rows`, `returned_rows`, `truncated`, `next_offset` e `result_id`;
+- `truncated_cells`: quantas células foram cortadas;
+- `execution_ms`;
+- `limit_applied`: o `LIMIT` que o Query Guard injetou ou reduziu;
+- `redacted_columns`: colunas mascaradas, a ação e o motivo;
+- `warnings`.
+
+Os campos opcionais sem valor ficam de fora.
+
+## Erros
+
+O código de saída é `0` no sucesso e `1` em qualquer erro. O erro sai no stderr:
+
+- **Saída humana:** linhas `Erro:` e `Dica:`.
+- **Com `--json`:** `{"error": true, "code": "...", "message": "...", "hint": "..."}`.
+
+Os códigos mais comuns:
+
+- `BLOCKED_READONLY_MODE`, `BLOCKED_STATEMENT_TYPE`: o comando não é de leitura.
+- `BLOCKED_TABLE_ACCESS`: tabela fora da política da conexão.
+- `BLOCKED_LIMIT_EXCEEDED`: `LIMIT` ausente ou acima do teto com `auto_limit` desligado.
+- `NO_DEFAULT_CONNECTION`, `CONNECTION_NOT_FOUND`: passe `-c` com um apelido de `conn list`.
+- `TABLE_NOT_FOUND`: a tabela não existe no banco da conexão.
+- `RESULT_NOT_FOUND`: o `result_id` expirou ou não existe.
+- `SOURCE_UNAVAILABLE`: nenhuma fonte de monitoramento respondeu; confira os privilégios em [Conexões](conexoes.md#usuário-mysql-recomendado).
+- `DATABASE_TIMEOUT`: a consulta passou do timeout da conexão.
+
+A lista completa está em `src/core/error.rs`.

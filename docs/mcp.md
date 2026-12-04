@@ -1,0 +1,85 @@
+# Servidor MCP
+
+`dbgate mcp` serve 19 tools de leitura em stdio. O agente não vê senha nem host completo e não consegue criar ou editar conexões. Cadastre as conexões antes pela CLI ([Conexões](conexoes.md)).
+
+## Configurar
+
+**Claude Code:**
+
+```sh
+claude mcp add dbgate -- dbgate mcp --connection local-dev
+```
+
+**Outros clientes** (`.mcp.json`, `claude_desktop_config.json` e similares):
+
+```json
+{
+  "mcpServers": {
+    "dbgate": {
+      "command": "dbgate",
+      "args": ["mcp", "--connection", "local-dev"]
+    }
+  }
+}
+```
+
+Se o cliente não enxergar o `PATH` do shell, use o caminho absoluto do binário, como `~/.cargo/bin/dbgate`.
+
+## Travar numa conexão
+
+`--connection <apelido>` trava a sessão nessa conexão:
+
+- as tools recusam qualquer outro apelido;
+- `list_connections` mostra só essa conexão;
+- `read_result_chunk` só lê resultados dessa conexão.
+
+Sem a trava, o agente escolhe qualquer conexão do cofre, e uma tool sem `connection` usa a conexão padrão. Para expor `dev` e `prod` com travas separadas, cadastre duas entradas no cliente, como `dbgate-dev` e `dbgate-prod`. Trave sempre o acesso a produção.
+
+## Tools
+
+As tools que consultam o banco aceitam `connection` e `format`, além dos parâmetros listados abaixo. O formato padrão é `compact`. `generate_table_json_schema` aceita só `connection` e sempre responde em JSON. `read_result_chunk` aceita só `format`, porque o `result_id` já identifica a conexão.
+
+**Conexões e resultados**
+- `list_connections`: apelido, ambiente, banco, host mascarado e qual é a padrão.
+- `read_result_chunk`: outra página de um resultado truncado. Parâmetros: `result_id`, `offset`, `limit` e `columns`.
+
+**Consulta**
+- `run_query`: `sql` (um único `SELECT`, `WITH`, `SHOW`, `DESCRIBE` ou `EXPLAIN`) e `limit` opcional.
+- `explain_query`: `sql` sem `EXPLAIN` na frente. Mostra o plano e alerta full table scan e junção sem índice.
+
+**Inspeção**
+- `list_tables`: nomes, com `filter` opcional (glob ou trecho do nome).
+- `list_table_details`: `filter` e `verbose`. Traz tipo, engine, linhas estimadas, tamanho e comentário.
+- `get_table_schema`: `table` e `verbose`.
+- `get_tables_schema`: `tables` (de 1 a 20) e `verbose`.
+- `get_table_indexes`: `table`.
+- `get_table_relations`: `table`. Traz as chaves estrangeiras de saída (`outgoing`) e de entrada (`incoming`).
+
+**Dados**
+- `get_database_summary`: sem parâmetros.
+- `count_table_records`: `table` e `estimate`.
+- `generate_table_json_schema`: `table` e `samples` (padrão 3; 0 desliga).
+
+**Monitoramento**
+- `show_process_list`: `include_idle`. Precisa do privilégio `PROCESS` para ver outras sessões.
+- `get_lock_waits`: sem parâmetros.
+- `get_slowest_queries`: `limit` (padrão 10).
+
+**Manutenção (só diagnóstico)**
+- `find_fragmented_tables`, `find_unused_indexes`, `find_redundant_indexes`: sem parâmetros.
+
+## Erros
+
+Um bloqueio ou falha volta como resultado de tool marcado como erro, com o JSON `{"error": true, "code": "...", "message": "...", "hint": "..."}`. O `hint` diz como reformular o pedido. Os códigos são os mesmos da CLI ([CLI](cli.md#erros)).
+
+Um parâmetro com tipo errado, como texto em `limit`, volta como erro do protocolo, sem `hint`.
+
+## Fluxo recomendado para o agente
+
+1. `list_connections` para saber o apelido, se o servidor não estiver travado.
+2. `list_tables` e `get_tables_schema` para conhecer as colunas.
+3. `run_query` com colunas explícitas. Sem `LIMIT`, o dbgate aplica o teto da conexão e informa `limit_applied`.
+4. Se a resposta vier com `truncated: true`, `read_result_chunk` com o `result_id`. O resultado expira em 30 minutos.
+5. Antes de uma consulta pesada, `explain_query`.
+
+Valores sensíveis chegam mascarados e listados em `redacted_columns`. Os avisos em `warnings` trazem contexto que muda a leitura do resultado: um teto aplicado, uma política que escondeu tabelas, estatísticas em cache ou a falta de um privilégio.
