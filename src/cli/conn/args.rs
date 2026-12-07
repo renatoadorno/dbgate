@@ -6,7 +6,9 @@ use crate::core::constants::{
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MYSQL_CHARSET, DEFAULT_MYSQL_PORT,
     DEFAULT_QUERY_TIMEOUT_MS,
 };
-use crate::core::model::{DefaultAssignment, Environment, PoolConfig, ProdDefaultPolicy, TlsMode};
+use crate::core::model::{
+    DefaultAssignment, Environment, PoolConfig, PreflightMode, ProdDefaultPolicy, TlsMode,
+};
 
 /// Argumentos do comando `dbgate conn`.
 #[derive(Debug, Args)]
@@ -335,6 +337,14 @@ pub struct EditArgs {
     #[arg(long, conflicts_with = "deny_tables")]
     pub clear_deny_tables: bool,
 
+    /// Preflight `EXPLAIN` antes das consultas (`auto` segue o ambiente: off em dev, warn em staging, block em prod).
+    #[arg(long, value_enum)]
+    pub preflight: Option<PreflightMode>,
+
+    /// Teto de linhas examinadas estimadas pelo preflight.
+    #[arg(long)]
+    pub max_examined_rows: Option<u64>,
+
     /// Autoriza explicitamente que a conexão padrão passe a ser `prod`.
     #[arg(long)]
     pub allow_prod_default: bool,
@@ -370,6 +380,8 @@ impl EditArgs {
             || self.clear_allow_tables
             || !self.deny_tables.is_empty()
             || self.clear_deny_tables
+            || self.preflight.is_some()
+            || self.max_examined_rows.is_some()
     }
 }
 

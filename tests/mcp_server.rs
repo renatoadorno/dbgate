@@ -5,7 +5,9 @@ mod support;
 
 use std::time::Duration;
 
-use dbgate::core::model::{ConnectionAlias, ConnectionConfig};
+use dbgate::core::model::{
+    ConnectionAlias, ConnectionConfig, DefaultAssignment, Environment, ProdDefaultPolicy,
+};
 use dbgate::mcp::DbgateServer;
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
@@ -243,6 +245,48 @@ async fn locked_server_only_sees_its_connection() {
     let envelope = other.json();
     assert_eq!(envelope["code"], json!("INVALID_INPUT"));
     assert!(envelope["hint"].is_string());
+}
+
+#[tokio::test]
+async fn production_default_needs_an_explicit_connection_or_a_lock() {
+    const FAST_FAIL_MS: u64 = 300;
+    let mut prod = offline("prod-main");
+    prod.environment = Environment::Prod;
+    prod.pool.connect_timeout_ms = FAST_FAIL_MS;
+    let open = gateway_with(Vec::new());
+    open.gateway
+        .repository()
+        .add(
+            prod.clone(),
+            DefaultAssignment::SetAsDefault(ProdDefaultPolicy::Allow),
+        )
+        .expect("prod como padrão com opt-in");
+    let locked = gateway_with(Vec::new());
+    locked
+        .gateway
+        .repository()
+        .add(prod, DefaultAssignment::KeepCurrent)
+        .expect("prod no cofre");
+
+    let mut open_client = McpClient::start(open, None).await;
+    let refused = open_client.call("get_database_summary", json!({})).await;
+    let mut locked_client = McpClient::start(locked, Some("prod-main")).await;
+    let attempted = locked_client.call("get_database_summary", json!({})).await;
+
+    assert!(refused.is_error);
+    let envelope = refused.json();
+    assert_eq!(envelope["code"], json!("PROD_FALLBACK_BLOCKED"));
+    assert!(
+        envelope["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("--connection prod-main")),
+        "{envelope}"
+    );
+    assert_ne!(
+        attempted.json()["code"],
+        json!("PROD_FALLBACK_BLOCKED"),
+        "o servidor travado já nomeia a conexão"
+    );
 }
 
 #[tokio::test]

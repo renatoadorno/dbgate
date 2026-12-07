@@ -527,6 +527,54 @@ impl fmt::Display for SecurityProfile {
     }
 }
 
+/// Preflight `EXPLAIN` antes das consultas do chamador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PreflightMode {
+    /// Segue o ambiente: desligado em `dev`, só alerta em `staging` e bloqueia em `prod`.
+    #[default]
+    Auto,
+    /// Bloqueia a consulta estimada acima de `max_examined_rows`.
+    Block,
+    /// Só alerta, sem bloquear.
+    Warn,
+    /// Não roda o preflight.
+    Off,
+}
+
+impl PreflightMode {
+    /// O que o preflight faz no ambiente da conexão.
+    pub fn action_for(self, environment: Environment) -> PreflightAction {
+        match (self, environment) {
+            (Self::Block, _) | (Self::Auto, Environment::Prod) => PreflightAction::Block,
+            (Self::Warn, _) | (Self::Auto, Environment::Staging) => PreflightAction::Warn,
+            (Self::Off, _) | (Self::Auto, Environment::Dev) => PreflightAction::Skip,
+        }
+    }
+}
+
+impl fmt::Display for PreflightMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Block => f.write_str("block"),
+            Self::Warn => f.write_str("warn"),
+            Self::Off => f.write_str("off"),
+        }
+    }
+}
+
+/// Efeito do preflight numa consulta, já resolvido para o ambiente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreflightAction {
+    /// Não consulta o plano.
+    Skip,
+    /// Consulta o plano e devolve alertas.
+    Warn,
+    /// Consulta o plano e recusa a consulta acima do teto de linhas examinadas.
+    Block,
+}
+
 /// Ação de proteção aplicada a colunas sensíveis no motor de saída.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]

@@ -30,7 +30,7 @@ pub const DEFAULT_MAX_AFFECTED_ROWS: u64 = 50;
 /// Tamanho máximo padrão de uma consulta SQL em bytes.
 pub const DEFAULT_MAX_QUERY_BYTES: usize = 32 * 1024;
 
-/// Limite máximo padrão de linhas examinadas para futuro preflight EXPLAIN.
+/// Teto padrão de linhas examinadas estimadas pelo preflight `EXPLAIN`.
 pub const DEFAULT_MAX_EXAMINED_ROWS: u64 = 100_000;
 
 /// Quantidade padrão de linhas retornadas inline no motor de saída.

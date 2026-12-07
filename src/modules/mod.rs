@@ -19,9 +19,11 @@ pub use session::Session;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::core::context::ExecutionContext;
-use crate::core::error::Result;
-use crate::core::model::{ConnectionAlias, ConnectionConfig, OutputFormat, QueryResultSet};
+use crate::core::context::{ExecutionContext, ExecutionSource};
+use crate::core::error::{DbgateError, Result};
+use crate::core::model::{
+    ConnectionAlias, ConnectionConfig, Environment, OutputFormat, QueryResultSet,
+};
 use crate::db::mysql::MysqlPoolManager;
 use crate::output::redaction::SessionHasher;
 use crate::output::spill::ResultCache;
@@ -158,7 +160,7 @@ impl<S: SecretStore> Gateway<S> {
         connection: Option<&ConnectionAlias>,
         request: &ToolRequest,
     ) -> Result<Delivered> {
-        let config = self.resolve(connection)?;
+        let config = self.resolve(ctx, connection)?;
         let session = Session::open(&config, ctx, &self.pools)?;
         let engine = OutputEngine::new(&config.output, &self.hasher)?;
         let result = dispatch(&session, request).await?;
@@ -176,7 +178,7 @@ impl<S: SecretStore> Gateway<S> {
         table: &str,
         samples: u64,
     ) -> Result<JsonSchemaReport> {
-        let config = self.resolve(connection)?;
+        let config = self.resolve(ctx, connection)?;
         let session = Session::open(&config, ctx, &self.pools)?;
         let engine = OutputEngine::new(&config.output, &self.hasher)?;
         let max_samples = u64::try_from(config.output.max_inline_rows).unwrap_or(u64::MAX);
@@ -199,9 +201,22 @@ impl<S: SecretStore> Gateway<S> {
         self.pools.close_all().await;
     }
 
-    fn resolve(&self, connection: Option<&ConnectionAlias>) -> Result<ConnectionConfig> {
+    /// A CLI só tem `prod` como padrão depois do `--allow-prod-default` de um humano; o agente
+    /// precisa nomear a conexão de produção a cada chamada (ou ter o servidor travado nela).
+    fn resolve(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+    ) -> Result<ConnectionConfig> {
         self.repo.check_store()?;
-        self.repo.resolve(connection)
+        let config = self.repo.resolve(connection)?;
+        let is_implicit_prod = connection.is_none() && config.environment == Environment::Prod;
+        if is_implicit_prod && ctx.source == ExecutionSource::Mcp {
+            return Err(DbgateError::ProdFallbackBlocked {
+                alias: config.alias.to_string(),
+            });
+        }
+        Ok(config)
     }
 }
 

@@ -220,6 +220,13 @@ pub fn validate_connection(config: &ConnectionConfig) -> Result<()> {
         ));
     }
 
+    if config.security.max_examined_rows == 0 {
+        return Err(DbgateError::invalid_input(
+            "`max_examined_rows` deve ser maior que zero.",
+            Some("Para não bloquear pelo plano, use `--preflight warn` ou `--preflight off`."),
+        ));
+    }
+
     Ok(())
 }
 

@@ -79,6 +79,8 @@ impl EditArgs {
         SecurityPolicy {
             max_rows: self.max_rows.unwrap_or(existing.max_rows),
             auto_limit: self.auto_limit.unwrap_or(existing.auto_limit),
+            preflight: self.preflight.unwrap_or(existing.preflight),
+            max_examined_rows: self.max_examined_rows.unwrap_or(existing.max_examined_rows),
             allow_tables,
             deny_tables,
             ..existing

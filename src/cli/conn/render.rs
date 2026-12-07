@@ -7,7 +7,7 @@ use crate::cli::json::print_json;
 use crate::core::error::Result;
 use crate::core::model::{
     ConnectionAlias, ConnectionListing, ConnectionSummary, ConnectionTestReport, ConnectionView,
-    Environment, OutputMode, UnreadableConnection,
+    Environment, OutputMode, PreflightAction, UnreadableConnection,
 };
 
 /// Operação concluída sobre uma conexão do cofre.
@@ -184,6 +184,13 @@ fn render_show_policies(view: &ConnectionView) {
             "estrito"
         }
     );
+    println!(
+        "  Preflight:           {} ({} em {}) | máx_linhas_examinadas={}",
+        view.security.preflight,
+        preflight_label(view.security.preflight.action_for(view.environment)),
+        view.environment,
+        view.security.max_examined_rows
+    );
     if !view.security.allow_tables.is_empty() {
         println!(
             "  Tabelas permitidas:  {}",
@@ -203,6 +210,14 @@ fn render_show_policies(view: &ConnectionView) {
         view.output.max_cell_chars,
         view.output.redaction_rules.len()
     );
+}
+
+fn preflight_label(action: PreflightAction) -> &'static str {
+    match action {
+        PreflightAction::Skip => "desligado",
+        PreflightAction::Warn => "só alerta",
+        PreflightAction::Block => "bloqueia",
+    }
 }
 
 /// Exibe o relatório completo do diagnóstico `dbgate conn test`.

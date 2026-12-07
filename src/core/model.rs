@@ -14,8 +14,8 @@ use crate::core::constants::{
 use crate::core::context::ExecutionSource;
 pub use crate::core::types::{
     ConnectionAlias, DatabaseName, DbUser, DefaultAssignment, DefaultStatus, DriverKind,
-    Environment, Host, HostDisplay, OutputFormat, OutputMode, ProdDefaultPolicy, RedactionAction,
-    SecretString, SecurityProfile, TlsMode, ValuePattern,
+    Environment, Host, HostDisplay, OutputFormat, OutputMode, PreflightAction, PreflightMode,
+    ProdDefaultPolicy, RedactionAction, SecretString, SecurityProfile, TlsMode, ValuePattern,
 };
 
 /// Regra de redação para colunas cujos nomes casam com o padrão glob.
@@ -88,9 +88,11 @@ pub struct SecurityPolicy {
     /// Bloqueia acesso direto ao schema de sistema `mysql.*`.
     #[serde(default = "default_true")]
     pub block_mysql_system_schema: bool,
-    /// Flag reservada para o preflight `EXPLAIN` (implementação prevista para a Fase 4).
-    pub preflight_explain: bool,
-    /// Limite de linhas examinadas para o futuro preflight `EXPLAIN`.
+    /// Preflight `EXPLAIN`; conexões gravadas antes dele (com `preflight_explain`) ficam em
+    /// `auto`, o que liga o bloqueio nas de `prod`.
+    #[serde(default)]
+    pub preflight: PreflightMode,
+    /// Teto de linhas examinadas estimadas pelo preflight.
     pub max_examined_rows: u64,
     /// Lista opcional de padrões glob de tabelas permitidas.
     pub allow_tables: Vec<String>,
@@ -109,7 +111,7 @@ impl SecurityPolicy {
             max_query_bytes: DEFAULT_MAX_QUERY_BYTES,
             auto_limit: true,
             block_mysql_system_schema: true,
-            preflight_explain: false,
+            preflight: PreflightMode::Auto,
             max_examined_rows: DEFAULT_MAX_EXAMINED_ROWS,
             allow_tables: Vec::new(),
             deny_tables: Vec::new(),

@@ -21,6 +21,8 @@ pub enum ErrorCode {
     NoDefaultConnection,
     /// Tentativa de definir conexão de produção como padrão sem confirmação explícita.
     ProdDefaultBlocked,
+    /// Chamada MCP sem conexão que cairia na conexão padrão de produção.
+    ProdFallbackBlocked,
     /// Cofre de credenciais do sistema operacional indisponível.
     KeyringUnavailable,
     /// Erro inesperado ao ler ou gravar no cofre do sistema.
@@ -139,6 +141,15 @@ pub enum DbgateError {
     )]
     ProdDefaultBlocked {
         /// Apelido da conexão de produção.
+        alias: String,
+    },
+
+    /// O agente precisa nomear a conexão de produção; a padrão não vale por omissão.
+    #[error(
+        "A conexão padrão \"{alias}\" é de produção (prod) e não é usada por uma chamada MCP sem `connection`."
+    )]
+    ProdFallbackBlocked {
+        /// Apelido da conexão padrão de produção.
         alias: String,
     },
 
@@ -351,6 +362,7 @@ impl DbgateError {
             Self::ConnectionAlreadyExists { .. } => ErrorCode::ConnectionAlreadyExists,
             Self::NoDefaultConnection => ErrorCode::NoDefaultConnection,
             Self::ProdDefaultBlocked { .. } => ErrorCode::ProdDefaultBlocked,
+            Self::ProdFallbackBlocked { .. } => ErrorCode::ProdFallbackBlocked,
             Self::KeyringUnavailable { .. } => ErrorCode::KeyringUnavailable,
             Self::KeyringError { .. } => ErrorCode::KeyringError,
             Self::SerializationError { .. } => ErrorCode::SerializationError,
@@ -396,6 +408,9 @@ impl DbgateError {
             Self::ProdDefaultBlocked { .. } => {
                 Some("Se tiver certeza, repita o comando com `--allow-prod-default`.".to_string())
             }
+            Self::ProdFallbackBlocked { alias } => Some(format!(
+                "Passe `connection: \"{alias}\"` na tool ou trave o servidor com `dbgate mcp --connection {alias}`."
+            )),
             Self::BlockedQueryTooLarge { max_bytes, .. } => Some(format!(
                 "Reduza o tamanho da consulta para no máximo {max_bytes} bytes ou divida em consultas menores."
             )),
@@ -479,6 +494,7 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::InvalidInput
         | ErrorCode::ConnectionAlreadyExists
         | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::ProdFallbackBlocked
         | ErrorCode::KeyringError
         | ErrorCode::SerializationError
         | ErrorCode::DatabaseQueryError
@@ -546,6 +562,7 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::ConnectionAlreadyExists
         | ErrorCode::NoDefaultConnection
         | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::ProdFallbackBlocked
         | ErrorCode::KeyringUnavailable
         | ErrorCode::KeyringError
         | ErrorCode::SerializationError
@@ -584,6 +601,7 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::ConnectionAlreadyExists
         | ErrorCode::NoDefaultConnection
         | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::ProdFallbackBlocked
         | ErrorCode::KeyringUnavailable
         | ErrorCode::KeyringError
         | ErrorCode::SerializationError
