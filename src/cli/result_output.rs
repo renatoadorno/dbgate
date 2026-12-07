@@ -112,7 +112,8 @@ pub(crate) fn resolve_format(
 pub(crate) fn print_envelope(envelope: &ResultEnvelope, format: OutputFormat) -> Result<()> {
     let rendered = render(envelope, format, color_for(&io::stdout()))?;
     print!("{}", rendered.body);
-    if !rendered.body.ends_with('\n') {
+    // JSONL sem linhas sai vazio: uma linha em branco quebraria quem lê linha a linha.
+    if !rendered.body.is_empty() && !rendered.body.ends_with('\n') {
         println!();
     }
 

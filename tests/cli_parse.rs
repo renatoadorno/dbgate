@@ -153,6 +153,26 @@ fn mcp_accepts_a_locked_connection() {
 }
 
 #[test]
+fn audit_reads_the_latest_operations_by_default() {
+    let Command::Audit(defaults) = parse(&["audit"]) else {
+        panic!("audit deveria ser reconhecido");
+    };
+    let Command::Audit(filtered) = parse(&["audit", "-n", "5", "-c", "prod-main", "-f", "csv"])
+    else {
+        panic!("audit deveria ser reconhecido");
+    };
+    let zero = Cli::try_parse_from(["dbgate", "audit", "--tail", "0"]);
+
+    assert_eq!(defaults.tail, 20);
+    assert_eq!(defaults.connection, None);
+    assert_eq!(defaults.format, None);
+    assert_eq!(filtered.tail, 5);
+    assert_eq!(filtered.connection.as_deref(), Some("prod-main"));
+    assert_eq!(filtered.format, Some(OutputFormat::Csv));
+    assert!(zero.is_err(), "`--tail 0` não mostraria nada");
+}
+
+#[test]
 fn single_table_commands_map_to_their_request() {
     let (_, indexes) = read_request(parse(&["indexes", "orders"]));
     let (_, relations) = read_request(parse(&["relations", "orders"]));

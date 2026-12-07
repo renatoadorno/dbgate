@@ -1,5 +1,6 @@
 //! Interface de linha de comando (`clap`) do binário `dbgate`.
 
+pub mod audit;
 pub mod conn;
 mod json;
 pub mod query;
@@ -99,6 +100,9 @@ pub enum Command {
     /// Lista índices cobertos por outro índice.
     RedundantIndexes(tools::TargetArgs),
 
+    /// Mostra as últimas operações da trilha de auditoria local (CLI e MCP).
+    Audit(audit::AuditArgs),
+
     /// Inicia o servidor MCP em stdio para agentes de IA.
     Mcp(tools::McpArgs),
 }
@@ -146,6 +150,7 @@ pub async fn run() -> CliOutcome {
         Command::RedundantIndexes(target) => {
             run_read((target, ToolRequest::RedundantIndexes), &ctx, output_mode).await
         }
+        Command::Audit(args) => audit::execute(args, output_mode),
         Command::Mcp(args) => run_mcp(args).await,
     };
 
