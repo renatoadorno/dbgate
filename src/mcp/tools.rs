@@ -160,7 +160,7 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
     }
 
     #[tool(
-        description = "Executa uma consulta SQL de leitura pelo Query Guard. Sem `LIMIT`, o dbgate injeta o teto da conexão; colunas sensíveis chegam mascaradas (`redacted_columns`). Resultado acima do orçamento traz `result_id` para `read_result_chunk`.",
+        description = "Executa uma consulta SQL de leitura pelo Query Guard. Sem `LIMIT`, o dbgate injeta o teto da conexão; coluna sensível só sai sozinha na lista do SELECT e chega mascarada (`redacted_columns`). Resultado acima do orçamento traz `result_id` para `read_result_chunk`.",
         annotations(read_only_hint = true)
     )]
     async fn run_query(&self, Parameters(params): Parameters<RunQuery>) -> CallToolResult {

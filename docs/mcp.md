@@ -84,4 +84,4 @@ Cada chamada, executada ou recusada, fica na trilha de auditoria local, que `dbg
 4. Se a resposta vier com `truncated: true`, `read_result_chunk` com o `result_id`. O resultado expira em 30 minutos.
 5. Antes de uma consulta pesada, `explain_query`. Em `prod`, o preflight recusa a consulta cujo plano estima mais de 100 mil linhas examinadas (`BLOCKED_EXPENSIVE_QUERY`).
 
-Valores sensíveis chegam mascarados e listados em `redacted_columns`. Os avisos em `warnings` trazem contexto que muda a leitura do resultado: um teto aplicado, uma política que escondeu tabelas, estatísticas em cache ou a falta de um privilégio.
+Valores sensíveis chegam mascarados e listados em `redacted_columns`. Uma coluna sensível só sai sozinha na lista do `SELECT` principal; dentro de expressão, `UNION`, subconsulta ou CTE, a consulta é recusada com `BLOCKED_SENSITIVE_COLUMN`. Os avisos em `warnings` trazem contexto que muda a leitura do resultado: um teto aplicado, uma política que escondeu tabelas, estatísticas em cache ou a falta de um privilégio.

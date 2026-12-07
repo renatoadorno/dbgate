@@ -103,6 +103,7 @@ Os códigos mais comuns:
 
 - `BLOCKED_READONLY_MODE`, `BLOCKED_STATEMENT_TYPE`: o comando não é de leitura.
 - `BLOCKED_TABLE_ACCESS`: tabela fora da política da conexão.
+- `BLOCKED_SENSITIVE_COLUMN`: coluna protegida pela redação fora da lista do `SELECT` principal, ou `EXPLAIN` com `FORMAT`/`ANALYZE`; veja [Colunas protegidas](seguranca.md#colunas-protegidas).
 - `BLOCKED_LIMIT_EXCEEDED`: `LIMIT` ausente ou acima do teto com `auto_limit` desligado.
 - `BLOCKED_EXPENSIVE_QUERY`: o preflight estimou mais linhas examinadas que o teto da conexão.
 - `PREFLIGHT_FAILED`: o preflight em modo `block` não conseguiu ler o plano, como numa view sem `SHOW VIEW`.
@@ -111,5 +112,6 @@ Os códigos mais comuns:
 - `RESULT_NOT_FOUND`: o `result_id` expirou ou não existe.
 - `SOURCE_UNAVAILABLE`: nenhuma fonte de monitoramento respondeu; confira os privilégios em [Conexões](conexoes.md#usuário-mysql-recomendado).
 - `DATABASE_TIMEOUT`: a consulta passou do timeout da conexão.
+- `DATABASE_QUERY_ERROR`: o MySQL recusou a consulta. Se o texto do servidor pode repetir valores da tabela, sai só o número do erro e o SQLSTATE.
 
 A lista completa está em `src/core/error.rs`.

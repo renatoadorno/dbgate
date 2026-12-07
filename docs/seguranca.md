@@ -4,7 +4,7 @@ O dbgate protege em camadas, e cada uma cobre o que a anterior deixa passar:
 
 1. **Cofre do sistema.** A senha não entra por flag e não aparece em log, erro ou saída.
 2. **Transporte.** TLS exigido em `staging` e `prod`, com validação de CA e hostname opcional.
-3. **Sessão MySQL.** Toda sessão abre com `SET SESSION TRANSACTION READ ONLY` e `max_execution_time`. Se o timeout estoura, o cliente envia `KILL QUERY`.
+3. **Sessão MySQL.** Toda sessão abre com `SET SESSION TRANSACTION READ ONLY`, `max_execution_time` e, onde a variável existe, `explain_format = TRADITIONAL`. Se o timeout estoura, o cliente envia `KILL QUERY`.
 4. **Query Guard.** Analisa o SQL pela AST antes de enviar ao servidor.
 5. **Preflight.** Antes de um `SELECT`, pergunta ao MySQL quantas linhas o plano vai examinar e, em produção, recusa o que passa do teto.
 6. **Output Engine.** Limita o tamanho da resposta e mascara dados sensíveis antes de mostrar ou gravar em cache.
@@ -26,9 +26,21 @@ O que ele bloqueia, com o código do erro:
 - comentário executável `/*! ... */` e hints que mudam a sessão (`SET_VAR`, `MAX_EXECUTION_TIME`): `BLOCKED_EXECUTABLE_COMMENT`;
 - o schema `mysql`: `BLOCKED_SENSITIVE_SCHEMA`;
 - tabela fora de `allow_tables`/`deny_tables`, inclusive dentro de subconsulta, CTE ou view: `BLOCKED_TABLE_ACCESS`;
+- coluna protegida pela redação num lugar que esconde o nome dela, e `EXPLAIN` fora do formato tradicional: `BLOCKED_SENSITIVE_COLUMN` (veja [Colunas protegidas](#colunas-protegidas));
 - consulta acima de 32 KB: `BLOCKED_QUERY_TOO_LARGE`.
 
 **`LIMIT`.** Um `SELECT` sem `LIMIT`, ou com `LIMIT` acima do teto da conexão (500 por padrão), recebe o teto, e a resposta informa `limit_applied`. Com `auto_limit` desligado, a consulta é recusada com `BLOCKED_LIMIT_EXCEEDED`. Se pôr o `LIMIT` mudaria o sentido do SQL, a consulta é recusada com `BLOCKED_UNSAFE_REWRITE`.
+
+### Colunas protegidas
+
+São as colunas que casam com as [regras de redação](#redação) da conexão. A redação reconhece a coluna pelo nome no resultado ou pelo nome de origem que o MySQL informa, e o Query Guard recusa o SQL que trocaria esse nome:
+
+- **Permitido:** a coluna sozinha na lista do `SELECT` principal, com ou sem alias (`SELECT api_token AS t` chega mascarada). Também em filtros (`WHERE`, `JOIN`, `GROUP BY`, `ORDER BY`, `HAVING`, janelas e subconsultas dentro deles), em `COUNT(...)` e em `IS [NOT] NULL`, que não devolvem o valor.
+- **Recusado:** a coluna dentro de expressão (`CONCAT(api_token, '')`), em ramo de `UNION`, na lista de subconsulta, derived table ou CTE e em função de tabela (`JSON_TABLE`). A atribuição `@v := api_token` é recusada em qualquer lugar, porque guarda o valor na sessão.
+- **`*`:** recusado onde as colunas mudam de nome: ramo de `UNION` (inclusive `TABLE t`), subconsulta na lista do `SELECT` e derived table ou CTE com lista de colunas (`AS t(a, b)`).
+- **`EXPLAIN`:** só o formato tradicional. Quando uma tabela é lida por chave única, `FORMAT=JSON`, `FORMAT=TREE` e `ANALYZE` mostram na condição o valor da linha no lugar da coluna.
+
+Sem regras de redação na conexão, essa checagem não se aplica.
 
 ## Preflight
 
@@ -71,7 +83,7 @@ O diretório tem permissão `0700`, e os arquivos, `0600`. Aos 10 MB, o arquivo 
 
 ## Redação
 
-As regras olham o nome da coluna no resultado e o nome original por trás de um alias direto (`SELECT password AS p` continua mascarado).
+As regras olham o nome da coluna no resultado e o nome original por trás de um alias direto (`SELECT password AS p` continua mascarado). O Query Guard só deixa a coluna protegida chegar por esses dois caminhos ([Colunas protegidas](#colunas-protegidas)).
 
 **Por nome de coluna** (glob, sem diferenciar maiúsculas):
 - `*password*`, `*passwd*`, `*secret*`, `*token*`, `*api_key*`, `*private_key*` e `*cvv*` viram `[REDACTED]`;
@@ -85,12 +97,16 @@ A resposta lista as colunas afetadas em `redacted_columns`. As regras valem tamb
 
 O SQL de outras sessões (`processlist`, `locks`, `slow-queries`) sai com os literais trocados por `?` e sem comentários.
 
+O texto de erro do MySQL só chega quando cita o SQL enviado, o catálogo ou a sessão: coluna ou tabela inexistente, sintaxe, privilégio, timeout. Nos demais erros, como o `XPATH syntax error` do `EXTRACTVALUE`, que repete valores da tabela, a mensagem traz só o número do erro e o SQLSTATE.
+
 As regras e os limites de saída são os padrões acima. A CLI ainda não oferece flags para mudá-los; `dbgate conn show` mostra os valores em uso.
 
 ## Limites conhecidos
 
-- **A redação protege contra exposição acidental, não contra um agente hostil.** Uma coluna dentro de uma expressão (`CONCAT(password, '')`), de uma derived table, de um `UNION` ou de uma CTE chega sem o nome de origem e só cai nas regras por conteúdo. Para dados que o agente não pode ver, use `deny_tables` e um usuário MySQL sem acesso a eles (`GRANT SELECT (id, email) ON app.customers` limita por coluna).
-- **Mensagens de erro do MySQL não passam pela redação.** Funções como `EXTRACTVALUE` e `UPDATEXML` podem pôr um valor da tabela dentro do erro. O erro também pode trazer `'usuario'@'ip'` da conexão.
+- **Filtro funciona como oráculo.** `WHERE api_token LIKE 'a%'` revela o valor aos poucos pela contagem de linhas, e o mesmo vale para `ORDER BY` e `COUNT`. Cada tentativa fica na trilha de auditoria. Para dados que o agente não pode ver de jeito nenhum, use `deny_tables` e um usuário MySQL sem acesso a eles (`GRANT SELECT (id, email) ON app.customers` limita por coluna).
+- **View que calcula ou renomeia uma coluna protegida** (`CREATE VIEW v AS SELECT api_token AS t ...`) entrega o valor com o nome da view, sem máscara. O guard não lê a definição da view.
+- **Campo extraído de JSON não é reconhecido.** A chave `token` de um documento é mascarada quando o documento volta inteiro, mas `JSON_EXTRACT(payload, '$.token')` devolve o valor sem máscara.
+- **Erro de privilégio traz `'usuario'@'ip'` da conexão** (`SELECT command denied to user ...`).
 - **`processlist` e `slow-queries` podem mostrar o nome de tabelas negadas** dentro do SQL de outras sessões. Os literais saem mascarados.
 - **Resultado vazio sai sem a lista de colunas.**
 - **MySQL 5.7 tem fallbacks no código, mas não foi testado contra um servidor real.**
