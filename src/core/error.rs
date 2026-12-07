@@ -656,7 +656,7 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
             "Verifique tabelas permitidas e bloqueadas da conexão com `dbgate conn show <apelido>`.",
         ),
         ErrorCode::BlockedSensitiveColumn => Some(
-            "Use a coluna protegida sozinha na lista do SELECT principal (ela volta mascarada) ou em filtros (`WHERE`, `JOIN`, `GROUP BY`, `ORDER BY`, `COUNT`). Troque `*` por colunas explícitas em UNION, subquery na lista do SELECT e tabela derivada ou CTE com lista de colunas.",
+            "Use a coluna protegida sozinha na lista do SELECT principal (ela volta mascarada) ou em filtros (`WHERE`, `JOIN`, `GROUP BY`, `ORDER BY`, `COUNT`). Troque `*` por colunas explícitas em UNION, subquery na lista do SELECT e tabela derivada ou CTE com lista de colunas. No `EXPLAIN`, use o formato tradicional (sem `FORMAT` nem `ANALYZE`) ou a tool `explain_query`.",
         ),
         ErrorCode::BlockedUnsafeRewrite => Some(
             "Escreva a cláusula `LIMIT` explicitamente na consulta, dentro do teto `max_rows` da conexão.",

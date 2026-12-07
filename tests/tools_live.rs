@@ -870,6 +870,28 @@ async fn protected_columns_reach_the_agent_only_masked() {
     assert_eq!(column(&filtered, "id"), [json!(1)]);
 }
 
+/// Lida por chave primária, `customers` vira constante, e o plano em árvore cita o valor de
+/// `c.api_token` na condição do `JOIN`.
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn explain_shows_only_the_traditional_plan() {
+    let live = Live::reader();
+
+    let tree = live
+        .run(query(
+            "EXPLAIN FORMAT=TREE SELECT o.id FROM orders o JOIN customers c ON o.note = c.api_token WHERE c.id = 1",
+        ))
+        .await
+        .expect_err("plano em árvore");
+    let session = live
+        .run(query("SELECT @@SESSION.explain_format AS f"))
+        .await
+        .expect("formato da sessão");
+
+    assert_eq!(tree.code(), ErrorCode::BlockedSensitiveColumn, "{tree}");
+    assert_eq!(column(&session, "f"), [json!("TRADITIONAL")]);
+}
+
 /// O `EXTRACTVALUE` repete no erro o XPath inválido; a subquery escalar conta como XPath
 /// constante, que o MySQL 8.0 exige.
 #[tokio::test]

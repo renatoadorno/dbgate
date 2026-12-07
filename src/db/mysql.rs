@@ -265,6 +265,12 @@ fn create_readonly_pool(config: &ConnectionConfig, fingerprint: u64) -> ManagedP
                 conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
                 // Alinha interpretação de `\` e `"` com o scanner do Query Guard (sem ANSI_QUOTES/NO_BACKSLASH_ESCAPES).
                 conn.execute(NORMALIZE_SQL_MODE_QUERY).await?;
+                // Desde o 8.0.32 o `EXPLAIN` sem `FORMAT` segue `explain_format`, e a árvore ou o
+                // JSON citam valores de linhas. Servidor sem a variável recusa o `SET` e já usa
+                // o formato tradicional.
+                let _ = conn
+                    .execute("SET SESSION explain_format = TRADITIONAL")
+                    .await;
 
                 let result = sqlx::query("SET SESSION max_execution_time = ?")
                     .bind(query_timeout_ms)

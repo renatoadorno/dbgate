@@ -7,12 +7,17 @@
 //! `GROUP BY`, `ORDER BY`, `HAVING`, janelas, e subqueries dentro deles), em `COUNT(...)` e
 //! em `IS [NOT] NULL` o valor não volta, então o uso é livre. A atribuição `@v := coluna`
 //! guarda o valor na sessão e é recusada em qualquer posição.
+//!
+//! O `EXPLAIN` em JSON, em árvore ou com `ANALYZE` mostra as condições com os valores das
+//! tabelas que o otimizador já leu (busca por chave única), então só o formato tradicional
+//! passa.
 
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    BinaryOperator, Cte, Expr, Join, Query, Select, SelectItem, SetExpr, Statement, TableAlias,
-    TableFactor, TableWithJoins, Visit, Visitor, With,
+    AnalyzeFormat, AnalyzeFormatKind, BinaryOperator, Cte, Expr, Join, Query, Select, SelectItem,
+    SetExpr, Statement, TableAlias, TableFactor, TableWithJoins, UtilityOption, Visit, Visitor,
+    With,
 };
 
 use crate::core::error::{DbgateError, Result};
@@ -28,13 +33,48 @@ pub fn check_protected_columns(statement: &Statement, rules: &ColumnRules) -> Re
     match statement {
         Statement::Query(query) => walker.query(query, Projection::Result),
         Statement::Explain {
-            statement: inner, ..
-        } => match inner.as_ref() {
-            Statement::Query(query) => walker.query(query, Projection::Result),
-            _ => Ok(()),
-        },
+            describe_alias: _,
+            analyze,
+            verbose: _,
+            query_plan: _,
+            estimate: _,
+            statement: inner,
+            format,
+            options,
+        } => {
+            if let Some(option) = plan_with_row_values(*analyze, format.as_ref(), options.as_ref())
+            {
+                return Err(blocked(&option, Place::Plan));
+            }
+            match inner.as_ref() {
+                Statement::Query(query) => walker.query(query, Projection::Result),
+                _ => Ok(()),
+            }
+        }
         // `SHOW` e `DESCRIBE` não devolvem linhas de tabela.
         _ => Ok(()),
+    }
+}
+
+/// Opção do `EXPLAIN` que troca o plano tradicional por um que cita valores.
+fn plan_with_row_values(
+    analyze: bool,
+    format: Option<&AnalyzeFormatKind>,
+    options: Option<&Vec<UtilityOption>>,
+) -> Option<String> {
+    if analyze {
+        return Some("ANALYZE".to_string());
+    }
+    if options.is_some_and(|options| !options.is_empty()) {
+        return Some("(opções)".to_string());
+    }
+    let (AnalyzeFormatKind::Keyword(format) | AnalyzeFormatKind::Assignment(format)) = format?;
+    match format {
+        AnalyzeFormat::TRADITIONAL => None,
+        AnalyzeFormat::TEXT
+        | AnalyzeFormat::GRAPHVIZ
+        | AnalyzeFormat::JSON
+        | AnalyzeFormat::TREE => Some(format!("FORMAT={format}")),
     }
 }
 
@@ -49,6 +89,7 @@ enum Place {
     TableFunction,
     Assignment,
     Values,
+    Plan,
 }
 
 impl Place {
@@ -62,6 +103,7 @@ impl Place {
             Self::TableFunction => "uma função de tabela (como `JSON_TABLE`)",
             Self::Assignment => "uma atribuição a variável (`:=`)",
             Self::Values => "uma lista `VALUES`",
+            Self::Plan => "um EXPLAIN cujo plano cita valores lidos das linhas",
         }
     }
 }

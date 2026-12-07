@@ -166,6 +166,23 @@ fn assignment_cannot_stash_a_protected_value_anywhere() {
 }
 
 #[test]
+fn only_the_traditional_plan_is_explained() {
+    for (sql, option) in [
+        ("EXPLAIN ANALYZE SELECT id FROM orders", "ANALYZE"),
+        ("EXPLAIN FORMAT=JSON SELECT id FROM orders", "FORMAT=JSON"),
+        ("EXPLAIN FORMAT=TREE SELECT id FROM orders", "FORMAT=TREE"),
+        ("DESC FORMAT=JSON SELECT id FROM orders", "FORMAT=JSON"),
+    ] {
+        assert_blocked(sql, option, "um EXPLAIN cujo plano cita valores");
+    }
+    for sql in ["EXPLAIN SELECT id FROM orders", "DESCRIBE customers"] {
+        if let Err(err) = check(sql) {
+            panic!("`{sql}` deveria passar: {err}");
+        }
+    }
+}
+
+#[test]
 fn the_protected_set_follows_the_connection_rules() {
     let custom = OutputPolicy {
         redaction_rules: vec![RedactionRule {

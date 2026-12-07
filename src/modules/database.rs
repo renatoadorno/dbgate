@@ -37,8 +37,8 @@ pub async fn explain(session: &Session<'_>, sql: &str) -> Result<QueryResultSet>
     Ok(QueryResultSet { warnings, ..plan })
 }
 
-/// Alertas de custo lidos do `EXPLAIN` tradicional (5.7 e 8.0). O guard não aceita
-/// `EXPLAIN FORMAT=...`, então o formato segue a variável `explain_format` do servidor.
+/// Alertas de custo lidos do `EXPLAIN` tradicional (5.7 e 8.0); a sessão do dbgate fixa
+/// `explain_format = TRADITIONAL` onde a variável existe.
 fn plan_warnings(plan: &QueryResultSet) -> Vec<String> {
     let (Some(table_idx), Some(type_idx)) =
         (column_index(plan, "table"), column_index(plan, "type"))
