@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dbgate::core::context::ExecutionContext;
 use dbgate::core::error::{ErrorCode, Result};
-use dbgate::core::model::ProdDefaultPolicy;
+use dbgate::core::model::{ConnectionConfig, PreflightMode, ProdDefaultPolicy};
 use dbgate::modules::{TableListing, ToolRequest};
 use dbgate::output::ResultEnvelope;
 use serde_json::{Value, json};
@@ -678,6 +678,121 @@ async fn views_answer_for_the_tables_they_read() {
         };
         assert_eq!(err.code(), ErrorCode::BlockedTableAccess, "{what}: {err}");
     }
+}
+
+fn reader_with_preflight(mode: PreflightMode, max_examined_rows: u64) -> ConnectionConfig {
+    let mut live = config(
+        "live",
+        Endpoint::live("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD"),
+    );
+    live.security.preflight = mode;
+    live.security.max_examined_rows = max_examined_rows;
+    live
+}
+
+fn query(sql: &str) -> ToolRequest {
+    ToolRequest::Query {
+        sql: sql.to_string(),
+        limit: None,
+    }
+}
+
+/// `audit_log` tem 100 linhas; o teto de 5 só deixa passar o que o `LIMIT` encurta.
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn preflight_blocks_heavy_plans_and_lets_short_reads_through() {
+    let live = gateway_with(vec![reader_with_preflight(PreflightMode::Block, 5)]);
+
+    let streamed = live.run(query("SELECT id FROM audit_log LIMIT 1")).await;
+    let sorted = live
+        .run(query("SELECT id FROM audit_log ORDER BY pad LIMIT 1"))
+        .await;
+    let cartesian = live
+        .run(query(
+            "SELECT a.id FROM audit_log a JOIN audit_log b LIMIT 1",
+        ))
+        .await;
+    let count = live
+        .run(ToolRequest::CountRecords {
+            table: "audit_log".to_string(),
+            estimate: false,
+        })
+        .await;
+    let explain = live
+        .run(ToolRequest::Explain {
+            sql: "SELECT id FROM audit_log ORDER BY pad".to_string(),
+        })
+        .await;
+
+    assert_eq!(
+        streamed.expect("o `LIMIT` encurta a leitura").returned_rows,
+        1
+    );
+    // O plano nomeia cada tabela pelo alias da consulta.
+    for (what, outcome, table) in [
+        ("sorted", sorted, "`audit_log`"),
+        ("cartesian", cartesian, "`b`"),
+        ("count", count, "`audit_log`"),
+    ] {
+        let Err(err) = outcome else {
+            panic!("{what} passou do teto de 5 linhas examinadas");
+        };
+        assert_eq!(
+            err.code(),
+            ErrorCode::BlockedExpensiveQuery,
+            "{what}: {err}"
+        );
+        assert!(err.to_string().contains(table), "{what}: {err}");
+    }
+    assert!(
+        explain.is_ok(),
+        "`explain` só lê o plano: {:?}",
+        explain.err()
+    );
+}
+
+/// `ro` não tem `SHOW VIEW`, e o MySQL recusa o `EXPLAIN` de uma view sem ele.
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn preflight_in_warn_mode_reports_and_unreadable_plans_follow_the_mode() {
+    let warn = gateway_with(vec![reader_with_preflight(PreflightMode::Warn, 5)]);
+    let mut blocking_view = reader_with_preflight(PreflightMode::Block, 100_000);
+    blocking_view.security.deny_tables.clear();
+    let mut warning_view = blocking_view.clone();
+    warning_view.security.preflight = PreflightMode::Warn;
+    let through_view = "SELECT email FROM vip_customers";
+
+    let sorted = warn
+        .run(query("SELECT id FROM audit_log ORDER BY pad LIMIT 1"))
+        .await
+        .expect("warn só alerta");
+    let refused = gateway_with(vec![blocking_view])
+        .run(query(through_view))
+        .await
+        .expect_err("sem plano, block não roda");
+    let allowed = gateway_with(vec![warning_view])
+        .run(query(through_view))
+        .await
+        .expect("sem plano, warn roda e avisa");
+
+    assert!(
+        sorted
+            .warnings
+            .iter()
+            .any(|w| w.contains("acima do teto de 5")),
+        "{:?}",
+        sorted.warnings
+    );
+    assert_eq!(refused.code(), ErrorCode::PreflightFailed, "{refused}");
+    assert_eq!(allowed.returned_rows, 1);
+    assert!(
+        allowed
+            .warnings
+            .iter()
+            .any(|w| w.contains("Preflight sem plano")),
+        "{:?}",
+        allowed.warnings
+    );
 }
 
 #[tokio::test]

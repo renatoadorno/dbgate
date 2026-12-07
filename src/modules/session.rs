@@ -3,13 +3,14 @@
 
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::{CellValue, ConnectionConfig, QueryResultSet};
+use crate::core::model::{CellValue, ConnectionConfig, PreflightAction, QueryResultSet};
 use crate::db::catalog::CatalogQuery;
 use crate::db::identifiers::{RequestedTable, TableName};
 use crate::db::mysql::MysqlPoolManager;
 use crate::modules::views::check_view_sources;
+use crate::security::preflight::{analyze_plan, judge};
 use crate::security::tables::TablePolicy;
-use crate::security::{GuardDecision, QueryGuard, TableRef};
+use crate::security::{GuardDecision, QueryGuard, StatementCategory, TableRef};
 
 /// Contexto compartilhado pelos serviços durante uma chamada.
 pub struct Session<'a> {
@@ -49,12 +50,44 @@ impl<'a> Session<'a> {
         QueryGuard::validate_readonly(sql, &self.config.security, self.ctx, limit)
     }
 
-    /// Valida no Query Guard, confere as views citadas e executa; é o único caminho para SQL
-    /// montado com entrada externa.
+    /// Valida no Query Guard, confere as views citadas, passa pelo preflight e executa; é o
+    /// único caminho para SQL montado com entrada externa.
     pub async fn guarded(&self, sql: &str, limit: Option<u64>) -> Result<QueryResultSet> {
         let decision = self.validate(sql, limit)?;
         check_view_sources(self, &decision.referenced_tables).await?;
-        self.pools.execute_readonly(self.config, &decision).await
+        let preflight_warnings = self.preflight(&decision).await?;
+        let result = self.pools.execute_readonly(self.config, &decision).await?;
+        let mut warnings = result.warnings;
+        warnings.extend(preflight_warnings);
+        Ok(QueryResultSet { warnings, ..result })
+    }
+
+    /// Estima o custo pelo plano antes de rodar um `SELECT`, conforme o ambiente da conexão.
+    async fn preflight(&self, decision: &GuardDecision) -> Result<Vec<String>> {
+        let security = &self.config.security;
+        let action = security.preflight.action_for(self.config.environment);
+        if action == PreflightAction::Skip || decision.category != StatementCategory::Select {
+            return Ok(Vec::new());
+        }
+
+        let plan = match self
+            .pools
+            .explain_json(self.config, &decision.effective_sql)
+            .await
+        {
+            Ok(plan) => plan,
+            Err(DbgateError::DatabaseQueryError { details }) => {
+                return unreadable_plan(action, details);
+            }
+            Err(err) => return Err(err),
+        };
+        let Some(report) = analyze_plan(&plan, decision.row_cap) else {
+            return unreadable_plan(
+                action,
+                "plano fora do formato JSON 1 (`explain_json_format_version`)".to_string(),
+            );
+        };
+        judge(report, action, security.max_examined_rows)
     }
 
     /// Executa uma consulta fixa ao catálogo.
@@ -88,6 +121,16 @@ impl<'a> Session<'a> {
         };
         self.tables.check(&local_table(&name))?;
         Ok(TableName::confirmed(name))
+    }
+}
+
+/// Em `block`, consulta sem plano legível não roda: o custo ficaria sem teto.
+fn unreadable_plan(action: PreflightAction, details: String) -> Result<Vec<String>> {
+    match action {
+        PreflightAction::Block => Err(DbgateError::PreflightFailed { details }),
+        PreflightAction::Warn | PreflightAction::Skip => Ok(vec![format!(
+            "Preflight sem plano ({details}): a consulta rodou sem a estimativa de custo."
+        )]),
     }
 }
 

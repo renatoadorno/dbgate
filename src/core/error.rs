@@ -61,6 +61,10 @@ pub enum ErrorCode {
     BlockedLimitExceeded,
     /// O `LIMIT` da política não pôde ser aplicado sem alterar o significado do SQL.
     BlockedUnsafeRewrite,
+    /// O preflight estimou mais linhas examinadas que o teto da conexão.
+    BlockedExpensiveQuery,
+    /// O preflight em modo de bloqueio não conseguiu ler o plano da consulta.
+    PreflightFailed,
     /// Operação interativa cancelada pelo usuário.
     InteractiveCancelled,
     /// Resultado paginado expirado ou inexistente no cache.
@@ -298,6 +302,26 @@ pub enum DbgateError {
     )]
     BlockedUnsafeRewrite,
 
+    /// Bloqueio pelo custo estimado no `EXPLAIN` do preflight.
+    #[error(
+        "Consulta bloqueada pelo preflight: o plano estima ~{estimated_rows} linhas examinadas, acima do teto de {max_rows} da conexão ({details})."
+    )]
+    BlockedExpensiveQuery {
+        /// Linhas examinadas estimadas.
+        estimated_rows: u64,
+        /// Teto `max_examined_rows` da conexão.
+        max_rows: u64,
+        /// Tabelas que mais pesam na estimativa.
+        details: String,
+    },
+
+    /// Em modo de bloqueio, uma consulta sem plano legível não roda: o custo ficaria sem teto.
+    #[error("Consulta bloqueada: o preflight não conseguiu ler o plano da consulta ({details}).")]
+    PreflightFailed {
+        /// Erro do `EXPLAIN` ou do formato do plano, sanitizado.
+        details: String,
+    },
+
     /// Cancelamento interativo via Ctrl+C ou Esc.
     #[error("Operação cancelada pelo usuário.")]
     InteractiveCancelled,
@@ -382,6 +406,8 @@ impl DbgateError {
             Self::BlockedTableAccess { .. } => ErrorCode::BlockedTableAccess,
             Self::BlockedLimitExceeded { .. } => ErrorCode::BlockedLimitExceeded,
             Self::BlockedUnsafeRewrite => ErrorCode::BlockedUnsafeRewrite,
+            Self::BlockedExpensiveQuery { .. } => ErrorCode::BlockedExpensiveQuery,
+            Self::PreflightFailed { .. } => ErrorCode::PreflightFailed,
             Self::InteractiveCancelled => ErrorCode::InteractiveCancelled,
             Self::ResultNotFound { .. } => ErrorCode::ResultNotFound,
             Self::ResultCacheError { .. } => ErrorCode::ResultCacheError,
@@ -438,6 +464,8 @@ impl DbgateError {
             | Self::BlockedSensitiveSchema { .. }
             | Self::BlockedTableAccess { .. }
             | Self::BlockedUnsafeRewrite
+            | Self::BlockedExpensiveQuery { .. }
+            | Self::PreflightFailed { .. }
             | Self::InteractiveCancelled
             | Self::ResultNotFound { .. }
             | Self::ResultCacheError { .. }
@@ -511,6 +539,8 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedTableAccess
         | ErrorCode::BlockedLimitExceeded
         | ErrorCode::BlockedUnsafeRewrite
+        | ErrorCode::BlockedExpensiveQuery
+        | ErrorCode::PreflightFailed
         | ErrorCode::InteractiveCancelled
         | ErrorCode::ResultNotFound
         | ErrorCode::ResultCacheError
@@ -554,6 +584,12 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         ),
         ErrorCode::BlockedUnsafeRewrite => Some(
             "Escreva a cláusula `LIMIT` explicitamente na consulta, dentro do teto `max_rows` da conexão.",
+        ),
+        ErrorCode::BlockedExpensiveQuery => Some(
+            "Filtre por uma coluna indexada, reduza o intervalo ou use números prontos (`count --estimate`, `summary`). O teto muda com `dbgate conn edit <apelido> --max-examined-rows`.",
+        ),
+        ErrorCode::PreflightFailed => Some(
+            "Em views, o `EXPLAIN` exige o privilégio `SHOW VIEW`. Para seguir sem o plano, a conexão precisa de `--preflight warn`.",
         ),
         ErrorCode::InvalidInput
         | ErrorCode::InvalidAlias
@@ -621,6 +657,8 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedTableAccess
         | ErrorCode::BlockedLimitExceeded
         | ErrorCode::BlockedUnsafeRewrite
+        | ErrorCode::BlockedExpensiveQuery
+        | ErrorCode::PreflightFailed
         | ErrorCode::InteractiveCancelled
         | ErrorCode::McpServerError => None,
     }

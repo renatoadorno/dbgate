@@ -103,6 +103,33 @@ impl MysqlPoolManager {
         ))
     }
 
+    /// Plano em JSON do SQL que o Query Guard aprovou; o `EXPLAIN` não executa a consulta.
+    pub async fn explain_json(
+        &self,
+        config: &ConnectionConfig,
+        effective_sql: &str,
+    ) -> Result<serde_json::Value> {
+        let sql = format!("EXPLAIN FORMAT=JSON {effective_sql}");
+        let run = self
+            .run(config, Statement::Guarded(&sql))
+            .await
+            .map_err(ExecFailure::into_error)?;
+        let plan_error = |details: &str| DbgateError::DatabaseQueryError {
+            details: details.to_string(),
+        };
+        let Some(cell) = run.rows.rows.first().and_then(|row| row.first()) else {
+            return Err(plan_error("o `EXPLAIN` não devolveu plano"));
+        };
+        match cell {
+            CellValue::Json(plan) => Ok(plan.clone()),
+            CellValue::String(text) => serde_json::from_str(text)
+                .map_err(|err| plan_error(&format!("plano em JSON ilegível: {err}"))),
+            _ => Err(plan_error(
+                "o `EXPLAIN` devolveu o plano num tipo inesperado",
+            )),
+        }
+    }
+
     /// Executa uma consulta fixa do dbgate ao catálogo, na mesma sessão `READ ONLY`.
     pub async fn fetch_catalog(
         &self,

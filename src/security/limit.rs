@@ -69,6 +69,27 @@ pub fn plan_query_limit(
     }))
 }
 
+/// Linhas que o servidor produz no nível de fora para atender `LIMIT` e `OFFSET`; `None` sem
+/// teto literal, como na agregação sem `GROUP BY`, que lê tudo para devolver uma linha.
+pub fn outer_row_cap(query: &Query, edit: Option<LimitEdit>) -> Option<u64> {
+    let (limit, offset) = match &query.limit_clause {
+        None => (None, None),
+        Some(LimitClause::LimitOffset { limit, offset, .. }) => {
+            (limit.as_ref(), offset.as_ref().map(|offset| &offset.value))
+        }
+        Some(LimitClause::OffsetCommaLimit { offset, limit }) => (Some(limit), Some(offset)),
+    };
+    let limit = match edit {
+        Some(edit) => edit.limit(),
+        None => u64_literal(limit?)?.0,
+    };
+    let offset = match offset {
+        Some(expr) => u64_literal(expr)?.0,
+        None => 0,
+    };
+    Some(limit.saturating_add(offset))
+}
+
 fn effective_max_rows(policy_max: u64, override_limit: Option<u64>) -> Result<u64> {
     let max_rows = match override_limit {
         Some(requested) => requested.min(policy_max),

@@ -8,7 +8,7 @@ use crate::core::model::SecurityPolicy;
 use crate::security::inspector::{
     inspect_statement, is_allowed_show_variable, is_show_table_status,
 };
-use crate::security::limit::plan_query_limit;
+use crate::security::limit::{outer_row_cap, plan_query_limit};
 use crate::security::parser::parse_single_statement;
 use crate::security::rewrite::{LimitEdit, build_effective_sql};
 use crate::security::tables::TablePolicy;
@@ -18,6 +18,7 @@ struct ReadonlyAnalysis {
     category: StatementCategory,
     referenced_tables: Vec<TableRef>,
     limit_edit: Option<LimitEdit>,
+    row_cap: Option<u64>,
 }
 
 /// Avalia um único `Statement` AST sob as regras de leitura segura (`readonly`).
@@ -57,6 +58,7 @@ pub fn evaluate_readonly(
         category: analysis.category,
         referenced_tables: analysis.referenced_tables,
         limit_applied: analysis.limit_edit.map(LimitEdit::limit),
+        row_cap: analysis.row_cap,
         warnings,
     })
 }
@@ -74,10 +76,16 @@ fn analyze_readonly(
     validate_schema_and_tables(&report.referenced_tables, &report.explicit_schemas, policy)?;
     validate_show_table_status_allowlist(statement, policy)?;
 
+    let limit_edit = plan_statement_limit(statement, policy, override_limit)?;
+    let row_cap = match statement {
+        Statement::Query(query) => outer_row_cap(query, limit_edit),
+        _ => None,
+    };
     Ok(ReadonlyAnalysis {
         category,
         referenced_tables: report.referenced_tables,
-        limit_edit: plan_statement_limit(statement, policy, override_limit)?,
+        limit_edit,
+        row_cap,
     })
 }
 

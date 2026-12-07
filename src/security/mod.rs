@@ -4,6 +4,7 @@ mod inspector;
 mod limit;
 pub mod literals;
 mod parser;
+pub mod preflight;
 mod rewrite;
 mod rules;
 pub mod tables;
@@ -111,6 +112,10 @@ pub struct GuardDecision {
     /// Valor de `LIMIT` injetado ou reduzido pela política, se houver.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_applied: Option<u64>,
+    /// Linhas que a consulta de fora pode produzir (`LIMIT` + `OFFSET` literais); ausente sem
+    /// teto, como numa agregação sem `GROUP BY`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_cap: Option<u64>,
     /// Avisos de segurança ou reescrita emitidos pelo guard.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
