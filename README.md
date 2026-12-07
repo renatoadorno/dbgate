@@ -4,9 +4,11 @@ Gateway somente leitura para MySQL em binário único: CLI para pessoas e servid
 
 - As credenciais ficam no cofre do sistema operacional, nunca em arquivo.
 - Toda consulta passa pelo Query Guard, que analisa o SQL pela AST e só libera leitura.
+- Antes de cada `SELECT`, o preflight estima o custo pelo plano do MySQL e, em produção, recusa consultas pesadas.
 - Toda resposta passa pelo Output Engine, que limita o tamanho e mascara dados sensíveis.
+- Cada operação fica numa trilha de auditoria local, que `dbgate audit` mostra.
 
-Estado atual: v1 em desenvolvimento e só leitura. Escrita, `kill` e `optimize` ainda não existem.
+Estado atual: v1, só leitura. Escrita, `kill` e `optimize` ainda não existem.
 
 ## Instalação
 
@@ -48,9 +50,9 @@ O binário vai para `~/.cargo/bin/dbgate`.
 ## Documentação
 
 - [Conexões](docs/conexoes.md): cadastro, edição, política de tabelas, conexão padrão e privilégios do usuário MySQL.
-- [CLI](docs/cli.md): comandos de leitura, formatos de saída, resultados grandes e erros.
+- [CLI](docs/cli.md): comandos de leitura, formatos de saída, resultados grandes, trilha de auditoria e erros.
 - [MCP](docs/mcp.md): configuração no cliente, as 19 tools e o fluxo recomendado para o agente.
-- [Segurança](docs/seguranca.md): o que o Query Guard aceita e bloqueia, redação, cache e limites conhecidos.
+- [Segurança](docs/seguranca.md): o que o Query Guard aceita e bloqueia, preflight, redação, trilha de auditoria e limites conhecidos.
 
 ## Licença
 

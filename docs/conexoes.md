@@ -31,7 +31,8 @@ dbgate conn import local-dev
 - porta `3306`, charset `utf8mb4`, pool de 5 conexões, timeout de conexão de 10 s e de consulta de 15 s;
 - ambiente `dev` quando `--env` é omitido;
 - TLS conforme o ambiente: `preferred` em `dev`, `required` em `staging` e `prod`. Para validar o certificado, use `--tls verify-ca` ou `--tls verify-identity` com `--ca-cert <arquivo>`;
-- perfil `readonly` na CLI e no MCP, teto de 500 linhas por consulta e `LIMIT` injetado automaticamente.
+- perfil `readonly` na CLI e no MCP, teto de 500 linhas por consulta e `LIMIT` injetado automaticamente;
+- preflight `auto`: desligado em `dev`, só alerta em `staging` e bloqueio em `prod` acima de 100 mil linhas examinadas.
 
 ## Consultar
 
@@ -46,6 +47,7 @@ dbgate conn import local-dev
 - **Trocar a senha:** `--change-password` (prompt mascarado), `--password-stdin` ou `--password-env <VAR>`.
 - **Teto de linhas:** `--max-rows 200`.
 - **Injeção de `LIMIT`:** `--auto-limit false` faz o Query Guard recusar `SELECT` sem `LIMIT` ou acima do teto, em vez de ajustar sozinho.
+- **Preflight:** `--preflight <auto|block|warn|off>` escolhe o modo, e `--max-examined-rows <n>` muda o teto. Os detalhes estão em [Segurança](seguranca.md#preflight).
 - **Testar antes de salvar:** `--test`.
 
 Uma conexão editada vale na hora, inclusive num servidor MCP já aberto: o pool antigo é fechado e um novo abre com a configuração atual.
@@ -75,7 +77,7 @@ Comandos sem `-c` e tools MCP sem `connection` usam a conexão padrão.
 - `dbgate conn default <apelido>`: define a conexão padrão.
 - `dbgate conn default --clear`: remove a conexão padrão.
 
-Uma conexão `prod` só vira padrão com `--allow-prod-default`. Prefira passar `-c` ou travar o servidor MCP com `--connection`.
+Uma conexão `prod` só vira padrão com `--allow-prod-default`, e mesmo assim só a CLI cai nela sozinha. Uma tool MCP sem `connection` que cairia numa padrão `prod` é recusada com `PROD_FALLBACK_BLOCKED`: o agente precisa nomear a conexão de produção ou usar um servidor travado nela (`dbgate mcp --connection`).
 
 ## Remover
 

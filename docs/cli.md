@@ -36,6 +36,9 @@ A opção global `--json` pede saída estruturada, inclusive nos erros. `dbgate 
 - `unused-indexes`: índices sem nenhuma leitura desde o último restart do servidor.
 - `redundant-indexes`: índices cobertos por outro índice.
 
+**Auditoria**
+- `audit`: últimas operações da trilha local, descrita em [Trilha de auditoria](#trilha-de-auditoria).
+
 Os números de tamanho e linhas estimadas (`summary`, `tables --details`, `count --estimate`, `fragmented`) vêm do cache de estatísticas do MySQL 8.0 e podem estar até 24 h atrasados. `ANALYZE TABLE` atualiza esse cache.
 
 ## Formatos
@@ -74,6 +77,21 @@ Os formatos `compact` e `json` trazem:
 
 Os campos opcionais sem valor ficam de fora.
 
+## Trilha de auditoria
+
+`dbgate audit` lê a trilha local sem abrir o cofre nem o banco. Ela junta as operações da CLI e do servidor MCP.
+
+- `-n, --tail <n>`: quantas operações mostrar, das mais recentes (padrão 20).
+- `-c, --connection <apelido>`: só as operações dessa conexão. Aqui, `-c` filtra e não escolhe conexão.
+- No terminal sai uma tabela resumida. Em pipe, sai JSONL com todos os campos, um registro por linha.
+
+```sh
+dbgate audit
+dbgate audit -c prod-ro -n 200 | jq 'select(.decision == "deny")'
+```
+
+Os campos e onde a trilha fica estão em [Segurança](seguranca.md#trilha-de-auditoria).
+
 ## Erros
 
 O código de saída é `0` no sucesso e `1` em qualquer erro. O erro sai no stderr:
@@ -86,6 +104,8 @@ Os códigos mais comuns:
 - `BLOCKED_READONLY_MODE`, `BLOCKED_STATEMENT_TYPE`: o comando não é de leitura.
 - `BLOCKED_TABLE_ACCESS`: tabela fora da política da conexão.
 - `BLOCKED_LIMIT_EXCEEDED`: `LIMIT` ausente ou acima do teto com `auto_limit` desligado.
+- `BLOCKED_EXPENSIVE_QUERY`: o preflight estimou mais linhas examinadas que o teto da conexão.
+- `PREFLIGHT_FAILED`: o preflight em modo `block` não conseguiu ler o plano, como numa view sem `SHOW VIEW`.
 - `NO_DEFAULT_CONNECTION`, `CONNECTION_NOT_FOUND`: passe `-c` com um apelido de `conn list`.
 - `TABLE_NOT_FOUND`: a tabela não existe no banco da conexão.
 - `RESULT_NOT_FOUND`: o `result_id` expirou ou não existe.

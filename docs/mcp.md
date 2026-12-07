@@ -33,7 +33,7 @@ Se o cliente não enxergar o `PATH` do shell, use o caminho absoluto do binário
 - `list_connections` mostra só essa conexão;
 - `read_result_chunk` só lê resultados dessa conexão.
 
-Sem a trava, o agente escolhe qualquer conexão do cofre, e uma tool sem `connection` usa a conexão padrão. Para expor `dev` e `prod` com travas separadas, cadastre duas entradas no cliente, como `dbgate-dev` e `dbgate-prod`. Trave sempre o acesso a produção.
+Sem a trava, o agente escolhe qualquer conexão do cofre, e uma tool sem `connection` usa a conexão padrão. A exceção é a padrão `prod`: a tool sem `connection` é recusada com `PROD_FALLBACK_BLOCKED`, e o agente precisa nomear a conexão de produção. Para expor `dev` e `prod` com travas separadas, cadastre duas entradas no cliente, como `dbgate-dev` e `dbgate-prod`. Trave sempre o acesso a produção.
 
 ## Tools
 
@@ -74,12 +74,14 @@ Um bloqueio ou falha volta como resultado de tool marcado como erro, com o JSON 
 
 Um parâmetro com tipo errado, como texto em `limit`, volta como erro do protocolo, sem `hint`.
 
+Cada chamada, executada ou recusada, fica na trilha de auditoria local, que `dbgate audit` mostra ([Segurança](seguranca.md#trilha-de-auditoria)).
+
 ## Fluxo recomendado para o agente
 
 1. `list_connections` para saber o apelido, se o servidor não estiver travado.
 2. `list_tables` e `get_tables_schema` para conhecer as colunas.
 3. `run_query` com colunas explícitas. Sem `LIMIT`, o dbgate aplica o teto da conexão e informa `limit_applied`.
 4. Se a resposta vier com `truncated: true`, `read_result_chunk` com o `result_id`. O resultado expira em 30 minutos.
-5. Antes de uma consulta pesada, `explain_query`.
+5. Antes de uma consulta pesada, `explain_query`. Em `prod`, o preflight recusa a consulta cujo plano estima mais de 100 mil linhas examinadas (`BLOCKED_EXPENSIVE_QUERY`).
 
 Valores sensíveis chegam mascarados e listados em `redacted_columns`. Os avisos em `warnings` trazem contexto que muda a leitura do resultado: um teto aplicado, uma política que escondeu tabelas, estatísticas em cache ou a falta de um privilégio.
