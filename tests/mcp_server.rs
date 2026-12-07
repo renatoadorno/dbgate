@@ -20,7 +20,7 @@ struct McpClient {
     writer: WriteHalf<DuplexStream>,
     lines: Lines<BufReader<ReadHalf<DuplexStream>>>,
     next_id: u64,
-    _cache_dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
 }
 
 struct ToolReply {
@@ -39,10 +39,7 @@ impl ToolReply {
 
 impl McpClient {
     async fn start(test: TestGateway, locked: Option<&str>) -> Self {
-        let TestGateway {
-            gateway,
-            _cache_dir,
-        } = test;
+        let TestGateway { gateway, _dir } = test;
         let locked = locked.map(|alias| ConnectionAlias::parse(alias).expect("apelido válido"));
         let server = DbgateServer::new(gateway, locked);
         let (client_side, server_side) = tokio::io::duplex(1 << 20);
@@ -59,7 +56,7 @@ impl McpClient {
             writer,
             lines: BufReader::new(reader).lines(),
             next_id: 0,
-            _cache_dir,
+            _dir,
         };
         let init = client
             .request(

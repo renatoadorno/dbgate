@@ -23,6 +23,8 @@ rust_decimal = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# Já vem com o `sqlx` (autenticação MySQL); aqui dá a impressão digital do SQL na auditoria.
+sha2 = "0.11"
 sqlparser = { version = "0.64", features = ["visitor"] }
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",

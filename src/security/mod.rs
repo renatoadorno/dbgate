@@ -1,5 +1,6 @@
 //! Motor de validação de consultas SQL baseado em AST (`QueryGuard`).
 
+pub mod audit;
 mod inspector;
 mod limit;
 pub mod literals;

@@ -7,6 +7,7 @@ use dbgate::core::model::{
 use dbgate::modules::Gateway;
 use dbgate::output::spill::{CacheLimits, ResultCache};
 use dbgate::secrets::{ConnectionRepository, InMemorySecretStore};
+use dbgate::security::audit::AuditLog;
 use tempfile::TempDir;
 
 /// Variável obrigatória dos testes contra MySQL real.
@@ -60,17 +61,26 @@ pub fn config(alias: &str, endpoint: Endpoint) -> ConnectionConfig {
     config
 }
 
-/// Gateway e o diretório do cache, que precisa viver tanto quanto ele.
+/// Subdiretório de `TestGateway::_dir` com a trilha de auditoria.
+pub const AUDIT_SUBDIR: &str = "audit";
+
+/// Gateway e o diretório temporário do cache (`results/`) e da trilha (`audit/`), que
+/// precisa viver tanto quanto ele.
 pub struct TestGateway {
     pub gateway: Gateway<InMemorySecretStore>,
-    pub _cache_dir: TempDir,
+    pub _dir: TempDir,
 }
 
 /// Cofre em memória com as conexões dadas; a primeira vira a padrão.
 pub fn gateway_with(configs: Vec<ConnectionConfig>) -> TestGateway {
-    let cache_dir = TempDir::new().expect("tempdir");
-    let cache = ResultCache::open(cache_dir.path().join("results"), CacheLimits::default())
+    let dir = TempDir::new().expect("tempdir");
+    let cache = ResultCache::open(dir.path().join("results"), CacheLimits::default())
         .expect("cache temporário");
+    let audit = AuditLog::open(
+        dir.path().join(AUDIT_SUBDIR),
+        AuditLog::DEFAULT_MAX_FILE_BYTES,
+    )
+    .expect("trilha temporária");
     let repo = ConnectionRepository::new(InMemorySecretStore::new());
     let mut assignment = DefaultAssignment::SetAsDefault(ProdDefaultPolicy::Deny);
     for config in configs {
@@ -79,7 +89,7 @@ pub fn gateway_with(configs: Vec<ConnectionConfig>) -> TestGateway {
         assignment = DefaultAssignment::KeepCurrent;
     }
     TestGateway {
-        gateway: Gateway::new(repo, cache),
-        _cache_dir: cache_dir,
+        gateway: Gateway::new(repo, cache).with_audit(audit),
+        _dir: dir,
     }
 }

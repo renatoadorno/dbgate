@@ -17,6 +17,7 @@ use crate::modules::{Gateway, ToolRequest};
 use crate::output::spill::ResultCache;
 use crate::secrets::ConnectionRepository;
 use crate::secrets::keyring_store::KeyringSecretStore;
+use crate::security::audit::AuditLog;
 
 /// Resultado completo de uma invocação da CLI.
 pub struct CliOutcome {
@@ -181,7 +182,15 @@ async fn run_mcp(args: tools::McpArgs) -> Result<()> {
     crate::mcp::serve(gateway, locked).await
 }
 
+/// Sem trilha (diretório inacessível), a operação segue e o motivo vai ao stderr.
 fn keyring_gateway() -> Result<Gateway<KeyringSecretStore>> {
     let repo = ConnectionRepository::new(KeyringSecretStore::new());
-    Ok(Gateway::new(repo, ResultCache::open_default()?))
+    let gateway = Gateway::new(repo, ResultCache::open_default()?);
+    match AuditLog::open_default() {
+        Ok(audit) => Ok(gateway.with_audit(audit)),
+        Err(err) => {
+            eprintln!("dbgate: trilha de auditoria desligada: {err}");
+            Ok(gateway)
+        }
+    }
 }

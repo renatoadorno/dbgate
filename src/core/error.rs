@@ -1,10 +1,10 @@
 //! Erros tipados com códigos estruturados e dicas acionáveis em pt-BR.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Códigos padronizados de erro para CLI (`--json`) e servidor MCP.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     /// Entrada inválida fornecida pelo usuário ou agente.
@@ -71,12 +71,58 @@ pub enum ErrorCode {
     ResultNotFound,
     /// Falha ao ler ou gravar o cache de resultados.
     ResultCacheError,
+    /// Falha ao ler ou gravar a trilha de auditoria.
+    AuditLogError,
     /// Tabela pedida não existe no banco da conexão.
     TableNotFound,
     /// Nenhuma fonte de catálogo ou monitoramento respondeu.
     SourceUnavailable,
     /// O servidor MCP não conseguiu iniciar ou perdeu o transporte stdio.
     McpServerError,
+}
+
+impl ErrorCode {
+    /// A política recusou o pedido (guard, preflight ou produção), sem falha de banco ou rede.
+    pub fn is_policy_denial(self) -> bool {
+        match self {
+            Self::ProdFallbackBlocked
+            | Self::BlockedQueryTooLarge
+            | Self::BlockedExecutableComment
+            | Self::BlockedMultipleStatements
+            | Self::BlockedReadonlyMode
+            | Self::BlockedStatementType
+            | Self::BlockedLockingRead
+            | Self::BlockedFileExport
+            | Self::BlockedDangerousFunction
+            | Self::BlockedSensitiveSchema
+            | Self::BlockedTableAccess
+            | Self::BlockedLimitExceeded
+            | Self::BlockedUnsafeRewrite
+            | Self::BlockedExpensiveQuery
+            | Self::PreflightFailed => true,
+            Self::InvalidInput
+            | Self::InvalidAlias
+            | Self::InvalidUri
+            | Self::ConnectionNotFound
+            | Self::ConnectionAlreadyExists
+            | Self::NoDefaultConnection
+            | Self::ProdDefaultBlocked
+            | Self::KeyringUnavailable
+            | Self::KeyringError
+            | Self::SerializationError
+            | Self::DatabaseConnectionFailed
+            | Self::DatabaseTimeout
+            | Self::DatabaseQueryError
+            | Self::SqlSyntaxError
+            | Self::InteractiveCancelled
+            | Self::ResultNotFound
+            | Self::ResultCacheError
+            | Self::AuditLogError
+            | Self::TableNotFound
+            | Self::SourceUnavailable
+            | Self::McpServerError => false,
+        }
+    }
 }
 
 /// Envelope estruturado de erro seguro para exibição em JSON ou retorno a agentes.
@@ -340,6 +386,13 @@ pub enum DbgateError {
         details: String,
     },
 
+    /// Falha de leitura ou escrita na trilha de auditoria.
+    #[error("Falha na trilha de auditoria: {details}")]
+    AuditLogError {
+        /// Detalhe técnico com o caminho envolvido.
+        details: String,
+    },
+
     /// Tabela ausente do banco configurado na conexão.
     #[error("Tabela \"{table}\" não encontrada no banco \"{database}\".")]
     TableNotFound {
@@ -411,6 +464,7 @@ impl DbgateError {
             Self::InteractiveCancelled => ErrorCode::InteractiveCancelled,
             Self::ResultNotFound { .. } => ErrorCode::ResultNotFound,
             Self::ResultCacheError { .. } => ErrorCode::ResultCacheError,
+            Self::AuditLogError { .. } => ErrorCode::AuditLogError,
             Self::TableNotFound { .. } => ErrorCode::TableNotFound,
             Self::SourceUnavailable { .. } => ErrorCode::SourceUnavailable,
             Self::McpServerError { .. } => ErrorCode::McpServerError,
@@ -469,6 +523,7 @@ impl DbgateError {
             | Self::InteractiveCancelled
             | Self::ResultNotFound { .. }
             | Self::ResultCacheError { .. }
+            | Self::AuditLogError { .. }
             | Self::TableNotFound { .. }
             | Self::SourceUnavailable { .. }
             | Self::McpServerError { .. } => None,
@@ -544,6 +599,7 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::InteractiveCancelled
         | ErrorCode::ResultNotFound
         | ErrorCode::ResultCacheError
+        | ErrorCode::AuditLogError
         | ErrorCode::TableNotFound
         | ErrorCode::SourceUnavailable
         | ErrorCode::McpServerError => None,
@@ -610,6 +666,7 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::InteractiveCancelled
         | ErrorCode::ResultNotFound
         | ErrorCode::ResultCacheError
+        | ErrorCode::AuditLogError
         | ErrorCode::TableNotFound
         | ErrorCode::SourceUnavailable
         | ErrorCode::McpServerError => None,
@@ -623,6 +680,9 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         ),
         ErrorCode::ResultCacheError => Some(
             "Verifique as permissões do diretório de cache do dbgate ou limpe-o com `dbgate results clean`.",
+        ),
+        ErrorCode::AuditLogError => Some(
+            "Verifique as permissões do diretório da trilha (`$XDG_STATE_HOME/dbgate/audit`, que deve ser do seu usuário).",
         ),
         ErrorCode::TableNotFound => {
             Some("Use `dbgate tables` (ou a tool `list_tables`) para ver os nomes disponíveis.")

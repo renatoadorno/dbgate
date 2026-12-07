@@ -1,10 +1,10 @@
 //! Contexto propagado em todas as operações do `dbgate`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Origem da execução, usada para aplicar políticas diferenciadas entre humano e agente.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExecutionSource {
     /// Chamada disparada diretamente pela linha de comando.

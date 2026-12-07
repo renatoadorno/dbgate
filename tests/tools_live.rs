@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use dbgate::core::context::ExecutionContext;
 use dbgate::core::error::{ErrorCode, Result};
-use dbgate::core::model::{ConnectionConfig, PreflightMode, ProdDefaultPolicy};
+use dbgate::core::model::{ConnectionConfig, Environment, PreflightMode, ProdDefaultPolicy};
 use dbgate::modules::{TableListing, ToolRequest};
 use dbgate::output::ResultEnvelope;
+use dbgate::security::audit::{AuditDecision, AuditLog, AuditOperation};
 use serde_json::{Value, json};
 use sqlx::Connection;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
-use support::{Endpoint, TestGateway, config, gateway_with};
+use support::{AUDIT_SUBDIR, Endpoint, TestGateway, config, gateway_with};
 
 type Live = TestGateway;
 
@@ -749,6 +750,36 @@ async fn preflight_blocks_heavy_plans_and_lets_short_reads_through() {
         "`explain` só lê o plano: {:?}",
         explain.err()
     );
+
+    let trail = AuditLog::open(
+        live._dir.path().join(AUDIT_SUBDIR),
+        AuditLog::DEFAULT_MAX_FILE_BYTES,
+    )
+    .expect("trilha do teste")
+    .read_recent(None, usize::MAX)
+    .expect("leitura da trilha")
+    .records;
+    let outcomes: Vec<_> = trail
+        .iter()
+        .map(|record| (record.operation, record.decision, record.code))
+        .collect();
+    let blocked = Some(ErrorCode::BlockedExpensiveQuery);
+    assert_eq!(
+        outcomes,
+        [
+            (AuditOperation::RunQuery, AuditDecision::Allow, None),
+            (AuditOperation::RunQuery, AuditDecision::Deny, blocked),
+            (AuditOperation::RunQuery, AuditDecision::Deny, blocked),
+            (
+                AuditOperation::CountTableRecords,
+                AuditDecision::Deny,
+                blocked
+            ),
+            (AuditOperation::ExplainQuery, AuditDecision::Allow, None),
+        ]
+    );
+    assert_eq!(trail[0].rows, Some(1));
+    assert_eq!(trail[0].environment, Some(Environment::Dev));
 }
 
 /// `ro` não tem `SHOW VIEW`, e o MySQL recusa o `EXPLAIN` de uma view sem ele.

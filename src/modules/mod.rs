@@ -16,6 +16,9 @@ mod views;
 pub use inspection::TableListing;
 pub use session::Session;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -29,6 +32,7 @@ use crate::output::redaction::SessionHasher;
 use crate::output::spill::ResultCache;
 use crate::output::{OutputEngine, ResultEnvelope};
 use crate::secrets::{ConnectionRepository, SecretStore};
+use crate::security::audit::{AuditLog, AuditOperation, AuditRecord, AuditSubject, AuditTarget};
 
 /// Operação de leitura pedida pela CLI ou por uma tool MCP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,12 +128,60 @@ pub struct Delivered {
     pub default_format: OutputFormat,
 }
 
+impl ToolRequest {
+    fn audit_subject(&self) -> AuditSubject<'_> {
+        let (operation, sql, tables) = match self {
+            Self::Query { sql, .. } => (AuditOperation::RunQuery, Some(sql.as_str()), Vec::new()),
+            Self::Explain { sql } => (AuditOperation::ExplainQuery, Some(sql.as_str()), Vec::new()),
+            Self::ListTables { listing, .. } => {
+                let operation = match listing {
+                    TableListing::Names => AuditOperation::ListTables,
+                    TableListing::Details | TableListing::VerboseDetails => {
+                        AuditOperation::ListTableDetails
+                    }
+                };
+                (operation, None, Vec::new())
+            }
+            Self::TableSchema { tables, .. } => {
+                let operation = match tables.len() {
+                    1 => AuditOperation::GetTableSchema,
+                    _ => AuditOperation::GetTablesSchema,
+                };
+                (operation, None, tables.clone())
+            }
+            Self::TableIndexes { table } => {
+                (AuditOperation::GetTableIndexes, None, vec![table.clone()])
+            }
+            Self::TableRelations { table } => {
+                (AuditOperation::GetTableRelations, None, vec![table.clone()])
+            }
+            Self::DatabaseSummary => (AuditOperation::GetDatabaseSummary, None, Vec::new()),
+            Self::CountRecords { table, .. } => {
+                (AuditOperation::CountTableRecords, None, vec![table.clone()])
+            }
+            Self::ProcessList { .. } => (AuditOperation::ShowProcessList, None, Vec::new()),
+            Self::LockWaits => (AuditOperation::GetLockWaits, None, Vec::new()),
+            Self::SlowestQueries { .. } => (AuditOperation::GetSlowestQueries, None, Vec::new()),
+            Self::FragmentedTables => (AuditOperation::FindFragmentedTables, None, Vec::new()),
+            Self::UnusedIndexes => (AuditOperation::FindUnusedIndexes, None, Vec::new()),
+            Self::RedundantIndexes => (AuditOperation::FindRedundantIndexes, None, Vec::new()),
+        };
+        AuditSubject {
+            operation,
+            sql,
+            tables,
+        }
+    }
+}
+
 /// Ponto único de execução: cofre, pools, cache e hasher da sessão do processo.
 pub struct Gateway<S: SecretStore> {
     repo: ConnectionRepository<S>,
     pools: MysqlPoolManager,
     cache: ResultCache,
     hasher: SessionHasher,
+    audit: Option<AuditLog>,
+    audit_failure_reported: AtomicBool,
 }
 
 impl<S: SecretStore> Gateway<S> {
@@ -140,6 +192,16 @@ impl<S: SecretStore> Gateway<S> {
             pools: MysqlPoolManager::new(),
             cache,
             hasher: SessionHasher::new(),
+            audit: None,
+            audit_failure_reported: AtomicBool::new(false),
+        }
+    }
+
+    /// Grava cada operação na trilha de auditoria.
+    pub fn with_audit(self, audit: AuditLog) -> Self {
+        Self {
+            audit: Some(audit),
+            ..self
         }
     }
 
@@ -160,14 +222,22 @@ impl<S: SecretStore> Gateway<S> {
         connection: Option<&ConnectionAlias>,
         request: &ToolRequest,
     ) -> Result<Delivered> {
-        let config = self.resolve(ctx, connection)?;
-        let session = Session::open(&config, ctx, &self.pools)?;
-        let engine = OutputEngine::new(&config.output, &self.hasher)?;
-        let result = dispatch(&session, request).await?;
-        Ok(Delivered {
-            envelope: engine.prepare(result, &self.cache)?,
-            default_format: config.output.default_format,
-        })
+        let started = Instant::now();
+        let subject = request.audit_subject();
+        let config = match self.lookup(connection) {
+            Ok(config) => config,
+            Err(err) => {
+                let target = AuditTarget::requested(connection);
+                self.record(ctx, subject, target, started, Err(&err));
+                return Err(err);
+            }
+        };
+        let delivered = self.deliver(ctx, connection, &config, request).await;
+        let rows = delivered
+            .as_ref()
+            .map(|delivered| row_count(delivered.envelope.total_rows));
+        self.record(ctx, subject, AuditTarget::resolved(&config), started, rows);
+        delivered
     }
 
     /// Gera o JSON Schema da tabela; a amostra fica limitada a `max_inline_rows`.
@@ -178,8 +248,68 @@ impl<S: SecretStore> Gateway<S> {
         table: &str,
         samples: u64,
     ) -> Result<JsonSchemaReport> {
-        let config = self.resolve(ctx, connection)?;
-        let session = Session::open(&config, ctx, &self.pools)?;
+        let started = Instant::now();
+        let subject = AuditSubject {
+            operation: AuditOperation::GenerateTableJsonSchema,
+            sql: None,
+            tables: vec![table.to_string()],
+        };
+        let config = match self.lookup(connection) {
+            Ok(config) => config,
+            Err(err) => {
+                let target = AuditTarget::requested(connection);
+                self.record(ctx, subject, target, started, Err(&err));
+                return Err(err);
+            }
+        };
+        let report = self
+            .describe(ctx, connection, &config, table, samples)
+            .await;
+        let rows = report.as_ref().map(|report| match &report.samples {
+            Some(samples) => row_count(samples.total_rows),
+            None => 0,
+        });
+        self.record(ctx, subject, AuditTarget::resolved(&config), started, rows);
+        report
+    }
+
+    /// Fecha os pools abertos.
+    pub async fn close(&self) {
+        self.pools.close_all().await;
+    }
+
+    fn lookup(&self, connection: Option<&ConnectionAlias>) -> Result<ConnectionConfig> {
+        self.repo.check_store()?;
+        self.repo.resolve(connection)
+    }
+
+    async fn deliver(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        config: &ConnectionConfig,
+        request: &ToolRequest,
+    ) -> Result<Delivered> {
+        check_origin(ctx, connection, config)?;
+        let session = Session::open(config, ctx, &self.pools)?;
+        let engine = OutputEngine::new(&config.output, &self.hasher)?;
+        let result = dispatch(&session, request).await?;
+        Ok(Delivered {
+            envelope: engine.prepare(result, &self.cache)?,
+            default_format: config.output.default_format,
+        })
+    }
+
+    async fn describe(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        config: &ConnectionConfig,
+        table: &str,
+        samples: u64,
+    ) -> Result<JsonSchemaReport> {
+        check_origin(ctx, connection, config)?;
+        let session = Session::open(config, ctx, &self.pools)?;
         let engine = OutputEngine::new(&config.output, &self.hasher)?;
         let max_samples = u64::try_from(config.output.max_inline_rows).unwrap_or(u64::MAX);
         let parts = data::json_schema(&session, table, samples.min(max_samples)).await?;
@@ -196,28 +326,46 @@ impl<S: SecretStore> Gateway<S> {
         })
     }
 
-    /// Fecha os pools abertos.
-    pub async fn close(&self) {
-        self.pools.close_all().await;
-    }
-
-    /// A CLI só tem `prod` como padrão depois do `--allow-prod-default` de um humano; o agente
-    /// precisa nomear a conexão de produção a cada chamada (ou ter o servidor travado nela).
-    fn resolve(
+    /// A trilha não derruba a operação: sem ela, o resultado sai e o aviso vai uma vez ao stderr.
+    fn record(
         &self,
         ctx: &ExecutionContext,
-        connection: Option<&ConnectionAlias>,
-    ) -> Result<ConnectionConfig> {
-        self.repo.check_store()?;
-        let config = self.repo.resolve(connection)?;
-        let is_implicit_prod = connection.is_none() && config.environment == Environment::Prod;
-        if is_implicit_prod && ctx.source == ExecutionSource::Mcp {
-            return Err(DbgateError::ProdFallbackBlocked {
-                alias: config.alias.to_string(),
-            });
+        subject: AuditSubject<'_>,
+        target: AuditTarget,
+        started: Instant,
+        outcome: std::result::Result<u64, &DbgateError>,
+    ) {
+        let Some(audit) = &self.audit else {
+            return;
+        };
+        let record = AuditRecord::new(ctx, subject, target, outcome, started.elapsed());
+        let Err(err) = audit.append(&record) else {
+            return;
+        };
+        if !self.audit_failure_reported.swap(true, Ordering::Relaxed) {
+            eprintln!("dbgate: gravação da trilha de auditoria falhou: {err}");
         }
-        Ok(config)
     }
+}
+
+/// A CLI só tem `prod` como padrão depois do `--allow-prod-default` de um humano; o agente
+/// precisa nomear a conexão de produção a cada chamada (ou ter o servidor travado nela).
+fn check_origin(
+    ctx: &ExecutionContext,
+    connection: Option<&ConnectionAlias>,
+    config: &ConnectionConfig,
+) -> Result<()> {
+    let is_implicit_prod = connection.is_none() && config.environment == Environment::Prod;
+    if is_implicit_prod && ctx.source == ExecutionSource::Mcp {
+        return Err(DbgateError::ProdFallbackBlocked {
+            alias: config.alias.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn row_count(rows: usize) -> u64 {
+    u64::try_from(rows).unwrap_or(u64::MAX)
 }
 
 async fn dispatch(session: &Session<'_>, request: &ToolRequest) -> Result<QueryResultSet> {
