@@ -18,6 +18,7 @@ use crate::core::error::{DbgateError, Result};
 use crate::core::model::{CellValue, ColumnMeta, ConnectionConfig, QueryResultSet, TlsMode};
 use crate::db::catalog::CatalogQuery;
 use crate::db::decode::{BinaryColumns, decode_row, extract_columns};
+use crate::db::server_error;
 use crate::security::GuardDecision;
 
 const NORMALIZE_SQL_MODE_QUERY: &str = "SET SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE(REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), ',ANSI_QUOTES,', ','), ',NO_BACKSLASH_ESCAPES,', ','))";
@@ -388,8 +389,8 @@ async fn run_timed_stream(
 
     match outcome {
         Ok(Ok(data)) => Ok(data),
-        Ok(Err(err @ sqlx::Error::Database(_))) => Err(ExecFailure::Server(sanitize_error(
-            &err.to_string(),
+        Ok(Err(sqlx::Error::Database(err))) => Err(ExecFailure::Server(server_error::describe(
+            err.as_ref(),
             config.password.expose_secret(),
         ))),
         Ok(Err(err)) => Err(ExecFailure::Fatal(map_query_error(

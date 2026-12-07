@@ -826,6 +826,36 @@ async fn preflight_in_warn_mode_reports_and_unreadable_plans_follow_the_mode() {
     );
 }
 
+/// O `EXTRACTVALUE` repete no erro o XPath inválido; a subquery escalar conta como XPath
+/// constante, que o MySQL 8.0 exige.
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn server_errors_do_not_echo_table_values() {
+    let live = Live::reader();
+
+    let leaking = live
+        .run(query(
+            "SELECT EXTRACTVALUE(1, CONCAT('~', (SELECT email FROM customers WHERE id = 1)))",
+        ))
+        .await
+        .expect_err("XPath inválido");
+    let unknown = live
+        .run(query("SELECT nome FROM customers"))
+        .await
+        .expect_err("coluna inexistente");
+
+    assert_eq!(leaking.code(), ErrorCode::DatabaseQueryError, "{leaking}");
+    assert!(
+        !leaking.to_string().contains("ana@example.com"),
+        "{leaking}"
+    );
+    assert!(leaking.to_string().contains("1105 (HY000)"), "{leaking}");
+    assert!(
+        unknown.to_string().contains("Unknown column 'nome'"),
+        "{unknown}"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn year_columns_and_expressions_come_as_numbers() {
