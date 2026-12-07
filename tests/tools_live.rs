@@ -826,6 +826,50 @@ async fn preflight_in_warn_mode_reports_and_unreadable_plans_follow_the_mode() {
     );
 }
 
+/// A redação reconhece o alias pelo nome de origem que o MySQL informa, inclusive através
+/// de uma tabela derivada que mantém os nomes; o guard recusa o que esconderia esse nome.
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn protected_columns_reach_the_agent_only_masked() {
+    let live = Live::reader();
+
+    let wrapped = live
+        .run(query("SELECT CONCAT(api_token, '') AS t FROM customers"))
+        .await
+        .expect_err("expressão sobre coluna protegida");
+    let aliased = live
+        .run(query("SELECT api_token AS t FROM customers WHERE id = 1"))
+        .await
+        .expect("alias direto");
+    let derived = live
+        .run(query(
+            "SELECT d.api_token AS t FROM (SELECT * FROM customers) d WHERE d.id = 1",
+        ))
+        .await
+        .expect("derivada sem lista de colunas");
+    let filtered = live
+        .run(query(
+            "SELECT id FROM customers WHERE api_token = 'tok-ana-123'",
+        ))
+        .await
+        .expect("filtro por coluna protegida");
+
+    assert_eq!(
+        wrapped.code(),
+        ErrorCode::BlockedSensitiveColumn,
+        "{wrapped}"
+    );
+    for (what, envelope) in [("alias", &aliased), ("derivada", &derived)] {
+        assert_eq!(envelope.returned_rows, 1, "{what}");
+        assert_ne!(
+            column(envelope, "t"),
+            [json!("tok-ana-123")],
+            "{what} vazou"
+        );
+    }
+    assert_eq!(column(&filtered, "id"), [json!(1)]);
+}
+
 /// O `EXTRACTVALUE` repete no erro o XPath inválido; a subquery escalar conta como XPath
 /// constante, que o MySQL 8.0 exige.
 #[tokio::test]

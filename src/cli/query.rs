@@ -7,7 +7,7 @@ use crate::cli::json::print_json;
 use crate::cli::result_output::{parse_alias, run_tool};
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::{ConnectionAlias, OutputFormat, OutputMode, SecurityPolicy};
+use crate::core::model::{ConnectionAlias, OutputFormat, OutputMode, OutputPolicy, SecurityPolicy};
 use crate::modules::{Gateway, ToolRequest};
 use crate::secrets::{ConnectionRepository, SecretStore};
 use crate::security::{GuardDecision, QueryGuard};
@@ -44,9 +44,10 @@ pub async fn execute<S: SecretStore>(
 ) -> Result<()> {
     if args.dry_run {
         let alias = parse_alias(args.connection)?;
-        let (policy, fallback_warning) =
+        let (security, output, fallback_warning) =
             resolve_dry_run_policy(alias.as_ref(), gateway.repository())?;
-        let decision = QueryGuard::validate_readonly(&args.sql, &policy, ctx, args.limit)?;
+        let decision =
+            QueryGuard::validate_with_redaction(&args.sql, &security, &output, ctx, args.limit)?;
         let decision = with_warning(decision, fallback_warning);
         return render_guard_decision(&decision, output_mode);
     }
@@ -66,16 +67,17 @@ pub async fn execute<S: SecretStore>(
     .await
 }
 
-/// Só a ausência de conexão padrão cai na política readonly padrão: qualquer outra falha do
-/// cofre trocaria em silêncio as regras de tabela da conexão por uma política mais frouxa.
+/// Só a ausência de conexão padrão cai nas políticas padrão: qualquer outra falha do cofre
+/// trocaria em silêncio as regras de tabela da conexão por uma política mais frouxa.
 fn resolve_dry_run_policy<S: SecretStore>(
     alias: Option<&ConnectionAlias>,
     repo: &ConnectionRepository<S>,
-) -> Result<(SecurityPolicy, Option<String>)> {
+) -> Result<(SecurityPolicy, OutputPolicy, Option<String>)> {
     match repo.resolve(alias) {
-        Ok(config) => Ok((config.security, None)),
+        Ok(config) => Ok((config.security, config.output, None)),
         Err(DbgateError::NoDefaultConnection) => Ok((
             SecurityPolicy::default_readonly(),
+            OutputPolicy::default(),
             Some(
                 "Nenhuma conexão padrão definida: validado com a política readonly padrão, sem as regras de tabela de uma conexão."
                     .to_string(),

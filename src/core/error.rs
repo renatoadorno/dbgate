@@ -57,6 +57,8 @@ pub enum ErrorCode {
     BlockedSensitiveSchema,
     /// Acesso à tabela bloqueado por `deny_tables` ou ausente de `allow_tables`.
     BlockedTableAccess,
+    /// Coluna protegida pela redação usada onde o valor sairia sem o nome dela.
+    BlockedSensitiveColumn,
     /// Ausência ou excesso de cláusula `LIMIT` em modo estrito.
     BlockedLimitExceeded,
     /// O `LIMIT` da política não pôde ser aplicado sem alterar o significado do SQL.
@@ -96,6 +98,7 @@ impl ErrorCode {
             | Self::BlockedDangerousFunction
             | Self::BlockedSensitiveSchema
             | Self::BlockedTableAccess
+            | Self::BlockedSensitiveColumn
             | Self::BlockedLimitExceeded
             | Self::BlockedUnsafeRewrite
             | Self::BlockedExpensiveQuery
@@ -333,6 +336,17 @@ pub enum DbgateError {
         reason: String,
     },
 
+    /// Bloqueio de coluna protegida em posição que esconde o nome dela da redação.
+    #[error(
+        "Consulta bloqueada: \"{column}\" aparece em {place}; ali o valor de uma coluna protegida escapa da redação."
+    )]
+    BlockedSensitiveColumn {
+        /// Coluna protegida, ou `*` quando o curinga pode trazê-la com outro nome.
+        column: String,
+        /// Parte da consulta onde ela apareceu.
+        place: String,
+    },
+
     /// Bloqueio por `LIMIT` ausente, não literal ou acima do teto em modo estrito.
     #[error("Consulta bloqueada: {reason}")]
     BlockedLimitExceeded {
@@ -457,6 +471,7 @@ impl DbgateError {
             Self::BlockedDangerousFunction { .. } => ErrorCode::BlockedDangerousFunction,
             Self::BlockedSensitiveSchema { .. } => ErrorCode::BlockedSensitiveSchema,
             Self::BlockedTableAccess { .. } => ErrorCode::BlockedTableAccess,
+            Self::BlockedSensitiveColumn { .. } => ErrorCode::BlockedSensitiveColumn,
             Self::BlockedLimitExceeded { .. } => ErrorCode::BlockedLimitExceeded,
             Self::BlockedUnsafeRewrite => ErrorCode::BlockedUnsafeRewrite,
             Self::BlockedExpensiveQuery { .. } => ErrorCode::BlockedExpensiveQuery,
@@ -517,6 +532,7 @@ impl DbgateError {
             | Self::BlockedDangerousFunction { .. }
             | Self::BlockedSensitiveSchema { .. }
             | Self::BlockedTableAccess { .. }
+            | Self::BlockedSensitiveColumn { .. }
             | Self::BlockedUnsafeRewrite
             | Self::BlockedExpensiveQuery { .. }
             | Self::PreflightFailed { .. }
@@ -592,6 +608,7 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedDangerousFunction
         | ErrorCode::BlockedSensitiveSchema
         | ErrorCode::BlockedTableAccess
+        | ErrorCode::BlockedSensitiveColumn
         | ErrorCode::BlockedLimitExceeded
         | ErrorCode::BlockedUnsafeRewrite
         | ErrorCode::BlockedExpensiveQuery
@@ -637,6 +654,9 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         ),
         ErrorCode::BlockedTableAccess => Some(
             "Verifique tabelas permitidas e bloqueadas da conexão com `dbgate conn show <apelido>`.",
+        ),
+        ErrorCode::BlockedSensitiveColumn => Some(
+            "Use a coluna protegida sozinha na lista do SELECT principal (ela volta mascarada) ou em filtros (`WHERE`, `JOIN`, `GROUP BY`, `ORDER BY`, `COUNT`). Troque `*` por colunas explícitas em UNION, subquery na lista do SELECT e tabela derivada ou CTE com lista de colunas.",
         ),
         ErrorCode::BlockedUnsafeRewrite => Some(
             "Escreva a cláusula `LIMIT` explicitamente na consulta, dentro do teto `max_rows` da conexão.",
@@ -715,6 +735,7 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedDangerousFunction
         | ErrorCode::BlockedSensitiveSchema
         | ErrorCode::BlockedTableAccess
+        | ErrorCode::BlockedSensitiveColumn
         | ErrorCode::BlockedLimitExceeded
         | ErrorCode::BlockedUnsafeRewrite
         | ErrorCode::BlockedExpensiveQuery

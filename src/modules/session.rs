@@ -45,9 +45,16 @@ impl<'a> Session<'a> {
         &self.tables
     }
 
-    /// Valida o SQL no Query Guard com o perfil da origem da chamada.
+    /// Valida o SQL no Query Guard com o perfil da origem da chamada e as colunas protegidas
+    /// pela redação da conexão.
     pub fn validate(&self, sql: &str, limit: Option<u64>) -> Result<GuardDecision> {
-        QueryGuard::validate_readonly(sql, &self.config.security, self.ctx, limit)
+        QueryGuard::validate_with_redaction(
+            sql,
+            &self.config.security,
+            &self.config.output,
+            self.ctx,
+            limit,
+        )
     }
 
     /// Valida no Query Guard, confere as views citadas, passa pelo preflight e executa; é o

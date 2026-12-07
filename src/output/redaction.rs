@@ -1,9 +1,9 @@
 //! Redação, máscara e hash de dados sensíveis antes de qualquer serialização ou cache.
 //!
 //! As regras olham o nome da coluna (e o nome original por trás de um alias direto) e o
-//! conteúdo das células. Protegem contra exposição acidental; um SQL que embrulha a coluna
-//! numa expressão (`CONCAT(password, '')`) chega sem nome de origem e só cai nos padrões
-//! de valor.
+//! conteúdo das células. Uma coluna protegida embrulhada numa expressão
+//! (`CONCAT(password, '')`) chegaria sem nome de origem: o Query Guard recusa esse SQL antes
+//! (`security::columns`).
 
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{
-    BytePreview, CellValue, ColumnMeta, OutputPolicy, RedactionAction, ValuePattern,
+    BytePreview, CellValue, ColumnMeta, OutputPolicy, RedactionAction, RedactionRule, ValuePattern,
     ValueRedactionRule,
 };
 use crate::output::patterns::find_spans;
@@ -93,24 +93,17 @@ struct ColumnRule {
     action: RedactionAction,
 }
 
-#[derive(Clone, Copy)]
-struct Hit {
-    reason: RedactionReason,
-    action: RedactionAction,
+/// Regras de coluna compiladas: a redação mascara por elas, e o Query Guard as usa para
+/// reconhecer colunas protegidas no SQL.
+pub struct ColumnRules {
+    rules: Vec<ColumnRule>,
 }
 
-/// Aplica as regras de redação de uma política de saída.
-pub struct Redactor<'a> {
-    column_rules: Vec<ColumnRule>,
-    value_rules: &'a [ValueRedactionRule],
-    hasher: &'a SessionHasher,
-}
-
-impl<'a> Redactor<'a> {
-    /// Compila as regras da política; padrão glob inválido é erro de entrada.
-    pub fn new(policy: &'a OutputPolicy, hasher: &'a SessionHasher) -> Result<Self> {
-        let mut column_rules = Vec::with_capacity(policy.redaction_rules.len());
-        for rule in &policy.redaction_rules {
+impl ColumnRules {
+    /// Compila os padrões glob, sem distinguir maiúsculas; padrão inválido é erro de entrada.
+    pub fn compile(rules: &[RedactionRule]) -> Result<Self> {
+        let mut compiled = Vec::with_capacity(rules.len());
+        for rule in rules {
             let glob = GlobBuilder::new(&rule.column_pattern)
                 .case_insensitive(true)
                 .build()
@@ -123,13 +116,48 @@ impl<'a> Redactor<'a> {
                         Some("Use padrões glob como `*password*` ou `cpf`."),
                     )
                 })?;
-            column_rules.push(ColumnRule {
+            compiled.push(ColumnRule {
                 matcher: glob.compile_matcher(),
                 action: rule.action,
             });
         }
+        Ok(Self { rules: compiled })
+    }
+
+    /// Ação da primeira regra que casa com o nome.
+    pub fn action_for(&self, name: &str) -> Option<RedactionAction> {
+        for rule in &self.rules {
+            if rule.matcher.is_match(name) {
+                return Some(rule.action);
+            }
+        }
+        None
+    }
+
+    /// Sem regras, nenhuma coluna é protegida.
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Hit {
+    reason: RedactionReason,
+    action: RedactionAction,
+}
+
+/// Aplica as regras de redação de uma política de saída.
+pub struct Redactor<'a> {
+    column_rules: ColumnRules,
+    value_rules: &'a [ValueRedactionRule],
+    hasher: &'a SessionHasher,
+}
+
+impl<'a> Redactor<'a> {
+    /// Compila as regras da política; padrão glob inválido é erro de entrada.
+    pub fn new(policy: &'a OutputPolicy, hasher: &'a SessionHasher) -> Result<Self> {
         Ok(Self {
-            column_rules,
+            column_rules: ColumnRules::compile(&policy.redaction_rules)?,
             value_rules: &policy.value_rules,
             hasher,
         })
@@ -186,12 +214,7 @@ impl<'a> Redactor<'a> {
     }
 
     fn column_rule_for(&self, name: &str) -> Option<RedactionAction> {
-        for rule in &self.column_rules {
-            if rule.matcher.is_match(name) {
-                return Some(rule.action);
-            }
-        }
-        None
+        self.column_rules.action_for(name)
     }
 
     fn redact_whole(&self, cell: CellValue, action: RedactionAction) -> CellValue {

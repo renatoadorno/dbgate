@@ -1,6 +1,7 @@
 //! Motor de validação de consultas SQL baseado em AST (`QueryGuard`).
 
 pub mod audit;
+mod columns;
 mod inspector;
 mod limit;
 pub mod literals;
@@ -17,7 +18,8 @@ use uuid::Uuid;
 
 use crate::core::context::{ExecutionContext, ExecutionSource};
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::{SecurityPolicy, SecurityProfile};
+use crate::core::model::{OutputPolicy, SecurityPolicy, SecurityProfile};
+use crate::output::redaction::ColumnRules;
 
 /// Categoria sintática da consulta identificada pelo AST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -126,10 +128,33 @@ pub struct GuardDecision {
 pub struct QueryGuard;
 
 impl QueryGuard {
-    /// Valida uma consulta SQL sob a política da conexão e o contexto da execução.
+    /// Valida só as regras de leitura da política de segurança, sem as colunas protegidas
+    /// pela redação: quem executa o SQL usa `validate_with_redaction`.
     pub fn validate_readonly(
         sql: &str,
         policy: &SecurityPolicy,
+        ctx: &ExecutionContext,
+        override_limit: Option<u64>,
+    ) -> Result<GuardDecision> {
+        Self::validate(sql, policy, None, ctx, override_limit)
+    }
+
+    /// Regras de leitura mais as colunas protegidas pelas regras de redação da conexão.
+    pub fn validate_with_redaction(
+        sql: &str,
+        security: &SecurityPolicy,
+        output: &OutputPolicy,
+        ctx: &ExecutionContext,
+        override_limit: Option<u64>,
+    ) -> Result<GuardDecision> {
+        let protected = ColumnRules::compile(&output.redaction_rules)?;
+        Self::validate(sql, security, Some(&protected), ctx, override_limit)
+    }
+
+    fn validate(
+        sql: &str,
+        policy: &SecurityPolicy,
+        protected: Option<&ColumnRules>,
         ctx: &ExecutionContext,
         override_limit: Option<u64>,
     ) -> Result<GuardDecision> {
@@ -138,7 +163,11 @@ impl QueryGuard {
 
         let sql = sql.trim();
         let statement = parser::parse_single_statement(sql, policy.max_query_bytes)?;
-        rules::evaluate_readonly(sql, &statement, policy, ctx, override_limit)
+        let decision = rules::evaluate_readonly(sql, &statement, policy, ctx, override_limit)?;
+        if let Some(protected) = protected {
+            columns::check_protected_columns(&statement, protected)?;
+        }
+        Ok(decision)
     }
 }
 
