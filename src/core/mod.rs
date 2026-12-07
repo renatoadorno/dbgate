@@ -4,4 +4,5 @@ pub mod constants;
 pub mod context;
 pub mod error;
 pub mod model;
+pub mod private_fs;
 pub mod types;

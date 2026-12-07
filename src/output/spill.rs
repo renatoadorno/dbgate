@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
 use crate::core::error::{DbgateError, Result};
+use crate::core::private_fs::{ensure_private_dir, user_dir};
 use crate::output::SafeResult;
 
 const ENTRY_SUFFIX: &str = ".json";
@@ -89,7 +90,7 @@ pub struct ResultCache {
 impl ResultCache {
     /// Abre o cache em `$XDG_CACHE_HOME/dbgate/results` ou no cache padrão do sistema.
     pub fn open_default() -> Result<Self> {
-        let Some(base) = cache_base_dir() else {
+        let Some(base) = user_dir("XDG_CACHE_HOME", dirs::cache_dir) else {
             return Err(DbgateError::ResultCacheError {
                 details: "diretório de cache do sistema não encontrado (defina `XDG_CACHE_HOME`)."
                     .to_string(),
@@ -100,7 +101,7 @@ impl ResultCache {
 
     /// Abre o cache num diretório, criando-o ou fechando suas permissões.
     pub fn open(dir: PathBuf, limits: CacheLimits) -> Result<Self> {
-        ensure_private_dir(&dir)?;
+        ensure_private_dir(&dir).map_err(|err| io_failure("preparar o diretório", &dir, err))?;
         Ok(Self { dir, limits })
     }
 
@@ -239,17 +240,6 @@ impl ResultCache {
     }
 }
 
-/// `XDG_CACHE_HOME` vale em qualquer sistema; sem ele, o cache padrão do SO.
-fn cache_base_dir() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
-        let path = PathBuf::from(xdg);
-        if path.is_absolute() {
-            return Some(path);
-        }
-    }
-    dirs::cache_dir()
-}
-
 fn is_cache_file_name(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
@@ -270,52 +260,6 @@ fn age(modified: SystemTime) -> Duration {
         return Duration::ZERO;
     };
     elapsed
-}
-
-/// `symlink_metadata` não segue links: um symlink no lugar do diretório, que desviaria
-/// resultados para fora do cache privado, não conta como diretório.
-fn ensure_private_dir(dir: &Path) -> Result<()> {
-    #[cfg(unix)]
-    const PRIVATE_DIR_MODE: u32 = 0o700;
-
-    match fs::symlink_metadata(dir) {
-        Ok(metadata) if !metadata.is_dir() => {
-            return Err(DbgateError::ResultCacheError {
-                details: format!("{} não é um diretório comum.", dir.display()),
-            });
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, PRIVATE_DIR_MODE);
-            builder
-                .create(dir)
-                .map_err(|err| io_failure("criar", dir, err))?;
-        }
-        Err(err) => return Err(io_failure("abrir", dir, err)),
-    }
-
-    #[cfg(unix)]
-    restrict_dir(dir, PRIVATE_DIR_MODE)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn restrict_dir(dir: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    const PERMISSION_BITS: u32 = 0o777;
-
-    let current = fs::metadata(dir)
-        .map_err(|err| io_failure("ler", dir, err))?
-        .permissions()
-        .mode();
-    if current & PERMISSION_BITS == mode {
-        return Ok(());
-    }
-    fs::set_permissions(dir, fs::Permissions::from_mode(mode))
-        .map_err(|err| io_failure("restringir permissões de", dir, err))
 }
 
 /// `create_new` recusa seguir um arquivo ou symlink plantado no caminho temporário.
