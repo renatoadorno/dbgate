@@ -1,6 +1,6 @@
 # Servidor MCP
 
-`dbgate mcp` serve 19 tools de leitura em stdio. O agente não vê senha nem host completo e não consegue criar ou editar conexões. Cadastre as conexões antes pela CLI ([Conexões](conexoes.md)).
+`dbgate mcp` serve 22 tools em stdio: 19 de leitura e 3 de escrita e manutenção, que só rodam onde o perfil MCP da conexão (`mcp_profile`) as libera. O agente não vê senha nem host completo e não consegue criar ou editar conexões, nem mudar o próprio perfil. Cadastre as conexões antes pela CLI ([Conexões](conexoes.md)).
 
 ## Configurar
 
@@ -35,12 +35,25 @@ Se o cliente não enxergar o `PATH` do shell, use o caminho absoluto do binário
 
 Sem a trava, o agente escolhe qualquer conexão do cofre, e uma tool sem `connection` usa a conexão padrão. A exceção é a padrão `prod`: a tool sem `connection` é recusada com `PROD_FALLBACK_BLOCKED`, e o agente precisa nomear a conexão de produção. Para expor `dev` e `prod` com travas separadas, cadastre duas entradas no cliente, como `dbgate-dev` e `dbgate-prod`. Trave sempre o acesso a produção.
 
+## Só leitura
+
+`--readonly` trata toda conexão como `readonly` na sessão, mesmo as que liberam escrita ou manutenção para o MCP:
+
+- `run_mutation`, `kill_process` e `optimize_table` somem da lista de tools;
+- `list_connections` mostra `mcp_profile: readonly` em todas.
+
+```sh
+claude mcp add dbgate-prod -- dbgate mcp --connection prod-ro --readonly
+```
+
+Use em todo servidor que o agente não deve usar para escrever, mesmo que a conexão de hoje seja `readonly`: a trava continua valendo se alguém liberar a escrita depois.
+
 ## Tools
 
 As tools que consultam o banco aceitam `connection` e `format`, além dos parâmetros listados abaixo. O formato padrão é `compact`. `generate_table_json_schema` aceita só `connection` e sempre responde em JSON. `read_result_chunk` aceita só `format`, porque o `result_id` já identifica a conexão.
 
 **Conexões e resultados**
-- `list_connections`: apelido, ambiente, banco, host mascarado e qual é a padrão.
+- `list_connections`: apelido, ambiente, banco, host mascarado, perfil MCP e qual é a padrão.
 - `read_result_chunk`: outra página de um resultado truncado. Parâmetros: `result_id`, `offset`, `limit` e `columns`.
 
 **Consulta**
@@ -65,8 +78,16 @@ As tools que consultam o banco aceitam `connection` e `format`, além dos parâm
 - `get_lock_waits`: sem parâmetros.
 - `get_slowest_queries`: `limit` (padrão 10).
 
-**Manutenção (só diagnóstico)**
+**Manutenção (diagnóstico)**
 - `find_fragmented_tables`, `find_unused_indexes`, `find_redundant_indexes`: sem parâmetros.
+
+**Escrita e manutenção**
+
+Aceitam `connection` e respondem em JSON. Só rodam onde o perfil MCP da conexão libera; fora dele, voltam `BLOCKED_PROFILE`. As regras estão em [Segurança](seguranca.md#escrita-controlada).
+
+- `run_mutation`: `sql` (um `INSERT`, `UPDATE` ou `DELETE` numa tabela só) e `dry_run`. Perfil `safe-write`.
+- `kill_process`: `process_id`, tirado de `show_process_list`. Interrompe só a consulta (`KILL QUERY`). Perfil `maintenance`.
+- `optimize_table`: `table`. Perfil `maintenance`.
 
 ## Erros
 
@@ -83,5 +104,11 @@ Cada chamada, executada ou recusada, fica na trilha de auditoria local, que `dbg
 3. `run_query` com colunas explícitas. Sem `LIMIT`, o dbgate aplica o teto da conexão e informa `limit_applied`.
 4. Se a resposta vier com `truncated: true`, `read_result_chunk` com o `result_id`. O resultado expira em 30 minutos.
 5. Antes de uma consulta pesada, `explain_query`. Em `prod`, o preflight recusa a consulta cujo plano estima mais de 100 mil linhas examinadas (`BLOCKED_EXPENSIVE_QUERY`).
+
+Para escrever, onde o perfil libera:
+
+1. `run_mutation` com `dry_run: true`, para ver quantas linhas mudam sem gravar.
+2. Se o número bate com o esperado, a mesma chamada sem `dry_run`.
+3. Acima do teto da conexão, a escrita é desfeita com `BLOCKED_AFFECTED_ROWS`: divida em lotes menores, filtrando por chave.
 
 Valores sensíveis chegam mascarados e listados em `redacted_columns`. Uma coluna sensível só sai sozinha na lista do `SELECT` principal; dentro de expressão, `UNION`, subconsulta ou CTE, a consulta é recusada com `BLOCKED_SENSITIVE_COLUMN`. Os avisos em `warnings` trazem contexto que muda a leitura do resultado: um teto aplicado, uma política que escondeu tabelas, estatísticas em cache ou a falta de um privilégio.

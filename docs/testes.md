@@ -12,13 +12,13 @@ Cobrem o Query Guard, o Output Engine, o cofre (em memória), a CLI e o servidor
 
 ## Contra MySQL real
 
-As suítes `tools_live`, `mcp_server` e `mysql_live` têm testes marcados com `#[ignore]` que precisam de um MySQL 8.0 com `tests/fixtures/live_seed.sql` aplicado. O `compose.yaml` da raiz sobe esse banco, e o script cuida de tudo:
+As suítes `tools_live`, `write_live`, `admin_live`, `mcp_server` e `mysql_live` têm testes marcados com `#[ignore]` que precisam de um MySQL 8.0 com `tests/fixtures/live_seed.sql` aplicado. O `compose.yaml` da raiz sobe esse banco, e o script cuida de tudo:
 
 ```sh
 scripts/live-tests.sh
 ```
 
-O script sobe o container, espera o MySQL aceitar conexão TCP, exporta as variáveis `DBGATE_LIVE_*` e roda as três suítes com `--ignored`.
+O script sobe o container, espera o MySQL aceitar conexão TCP, exporta as variáveis `DBGATE_LIVE_*` e roda as suítes com `--ignored`. A suíte roda de novo sem `--fresh`. Se uma execução com o código quebrado gravar onde não devia, `--fresh` restaura o seed.
 
 - `--fresh` apaga o banco antes, para o seed ser aplicado de novo.
 - `--down` só derruba o container e apaga o banco.
@@ -27,11 +27,11 @@ O script sobe o container, espera o MySQL aceitar conexão TCP, exporta as vari�
 
 Requer Docker com Compose. Na primeira execução o Docker baixa a imagem `mysql:8.0`, e o script baixa o [shkit](https://github.com/renatoadorno/shkit), a lib de bash que ele usa.
 
-O seed cria o banco `app` e três usuários:
+O seed cria os bancos `app` (leitura) e `app_write` (escrita e manutenção) e três usuários:
 
-- `ro`: só `SELECT`. É o usuário da maioria dos testes.
+- `ro`: só `SELECT` em `app`. É o usuário da maioria dos testes.
 - `ops`: `SELECT`, `SHOW VIEW`, `PROCESS` e leitura de `performance_schema` e `sys`, para os testes de monitoramento.
-- `rw`: `SELECT` e `UPDATE`, só para segurar uma trava nos testes de espera por lock.
+- `rw`: `SELECT` e `UPDATE` em `app`, para segurar uma trava nos testes de espera por lock; `SELECT`, `INSERT`, `UPDATE` e `DELETE` em `app_write` e `TRIGGER` numa tabela, para os testes de escrita, `kill` e `optimize`.
 
 Para rodar sem o script, suba o banco com `docker compose up --detach --wait` e exporte:
 
@@ -40,5 +40,5 @@ export DBGATE_LIVE_HOST=127.0.0.1 DBGATE_LIVE_PORT=33306 DBGATE_LIVE_DATABASE=ap
 export DBGATE_LIVE_USER=ro DBGATE_LIVE_PASSWORD=ro-live-pass
 export DBGATE_LIVE_OPS_USER=ops DBGATE_LIVE_OPS_PASSWORD=ops-live-pass
 export DBGATE_LIVE_RW_USER=rw DBGATE_LIVE_RW_PASSWORD=rw-live-pass
-cargo test --test tools_live --test mcp_server --test mysql_live -- --ignored
+cargo test --test tools_live --test write_live --test admin_live --test mcp_server --test mysql_live -- --ignored
 ```

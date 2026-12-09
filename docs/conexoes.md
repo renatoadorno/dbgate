@@ -32,6 +32,7 @@ dbgate conn import local-dev
 - ambiente `dev` quando `--env` é omitido;
 - TLS conforme o ambiente: `preferred` em `dev`, `required` em `staging` e `prod`. Para validar o certificado, use `--tls verify-ca` ou `--tls verify-identity` com `--ca-cert <arquivo>`;
 - perfil `readonly` na CLI e no MCP, teto de 500 linhas por consulta e `LIMIT` injetado automaticamente;
+- para quando a escrita for liberada: teto de 50 linhas afetadas e `DELETE` desligado;
 - preflight `auto`: desligado em `dev`, só alerta em `staging` e bloqueio em `prod` acima de 100 mil linhas examinadas.
 
 ## Consultar
@@ -51,6 +52,27 @@ dbgate conn import local-dev
 - **Testar antes de salvar:** `--test`.
 
 Uma conexão editada vale na hora, inclusive num servidor MCP já aberto: o pool antigo é fechado e um novo abre com a configuração atual.
+
+## Perfis de escrita e manutenção
+
+Toda conexão nasce `readonly`. Libere escrita ou manutenção só onde precisa, e de preferência só na CLI. O que cada perfil faz está em [Segurança](seguranca.md#perfis).
+
+- `--profile <readonly|safe-write|maintenance>`: perfil da CLI.
+- `--mcp-profile <readonly|safe-write|maintenance>`: perfil do MCP, ou seja, dos agentes.
+- `--max-affected-rows <n>`: teto de linhas afetadas por escrita (padrão 50).
+- `--allow-delete`: libera `DELETE` no `safe-write`. `--allow-delete false` volta a bloquear.
+
+```sh
+dbgate conn edit local-dev --profile safe-write --mcp-profile safe-write --max-affected-rows 20
+```
+
+**Produção.** Numa conexão `prod`, ampliar a escrita exige `--allow-prod-write`: dar um perfil de escrita ou manutenção, ligar o `DELETE` ou subir o teto. Vale também para a conexão que passa a ser `prod` (`--env prod`) com escrita já liberada. Reduzir nunca exige a flag. Sem ela, a edição é recusada com `PROD_WRITE_BLOCKED`.
+
+```sh
+dbgate conn edit prod-ops --profile maintenance --allow-prod-write
+```
+
+`dbgate conn show` mostra o teto e o `DELETE` na linha `Escrita:`. `dbgate conn list` mostra o perfil, como `cli/mcp` quando os dois diferem.
 
 ## Política de tabelas
 
@@ -85,7 +107,7 @@ Uma conexão `prod` só vira padrão com `--allow-prod-default`, e mesmo assim s
 
 ## Usuário MySQL recomendado
 
-O dbgate abre toda sessão como `READ ONLY`. A garantia mais forte, porém, é um usuário MySQL que só tenha leitura. Conceda os privilégios opcionais conforme os comandos que vai usar.
+O dbgate abre toda sessão do pool como `READ ONLY`. A garantia mais forte, porém, é um usuário MySQL que só tenha leitura. Conceda os privilégios opcionais conforme os comandos que vai usar.
 
 ```sql
 CREATE USER 'dbgate'@'%' IDENTIFIED BY '...';
@@ -102,3 +124,17 @@ GRANT SELECT, EXECUTE ON sys.* TO 'dbgate'@'%';
 ```
 
 Sem `PROCESS`, o MySQL mostra só as sessões do próprio usuário. Nesse caso, o `processlist` sai com um aviso e pode vir vazio mesmo com o banco ocupado.
+
+Para escrita e manutenção, use outra conexão, com um usuário MySQL próprio e só os privilégios do perfil:
+
+```sql
+-- safe-write: só as tabelas que o agente pode alterar; DELETE só se liberar --allow-delete
+GRANT SELECT, INSERT, UPDATE ON app.pedidos TO 'dbgate_rw'@'%';
+-- avisos de trigger na escrita
+GRANT TRIGGER ON app.pedidos TO 'dbgate_rw'@'%';
+
+-- maintenance: optimize precisa de SELECT e INSERT na tabela
+GRANT SELECT, INSERT ON app.* TO 'dbgate_ops'@'%';
+-- kill de sessões de outros usuários (as próprias não precisam)
+GRANT PROCESS, CONNECTION_ADMIN ON *.* TO 'dbgate_ops'@'%';
+```

@@ -1,6 +1,6 @@
 # CLI
 
-Todo comando de leitura aceita duas opções:
+Todo comando que consulta o banco aceita `-c`; os de leitura aceitam também `-f`:
 
 - `-c, --connection <apelido>`: escolhe a conexão. Omitida, vale a conexão padrão.
 - `-f, --format <formato>`: escolhe o formato da saída, descrito em [Formatos](#formatos).
@@ -31,10 +31,22 @@ A opção global `--json` pede saída estruturada, inclusive nos erros. `dbgate 
 - `locks`: transações esperando por trava, a tabela e quem bloqueia.
 - `slow-queries`: formatos de consulta com a maior latência média. `--limit <n>` muda a quantidade (padrão 10).
 
-**Manutenção (só diagnóstico)**
+**Manutenção**
 - `fragmented`: tabelas com espaço livre reaproveitável.
 - `unused-indexes`: índices sem nenhuma leitura desde o último restart do servidor.
 - `redundant-indexes`: índices cobertos por outro índice.
+- `kill <id>`: interrompe a consulta de um processo do `processlist` (`KILL QUERY`). `--connection-kill` derruba a sessão inteira. Perfil `maintenance`.
+- `optimize <tabela>`: roda `OPTIMIZE TABLE` para recuperar o espaço que `fragmented` aponta. Perfil `maintenance`.
+
+**Escrita**
+- `mutate <sql>`: executa um `INSERT`, `UPDATE` ou `DELETE` numa tabela só, com teto de linhas afetadas. `--dry-run` executa e desfaz, mostrando quantas linhas mudariam. Perfil `safe-write`.
+
+Escrita e manutenção só rodam onde o perfil da conexão as libera ([Conexões](conexoes.md#perfis-de-escrita-e-manutenção)). As regras estão em [Segurança](seguranca.md#escrita-controlada).
+
+```sh
+dbgate mutate -c local-dev --dry-run "UPDATE pedidos SET status = 'pago' WHERE id = 42"
+dbgate mutate -c local-dev "UPDATE pedidos SET status = 'pago' WHERE id = 42"
+```
 
 **Auditoria**
 - `audit`: últimas operações da trilha local, descrita em [Trilha de auditoria](#trilha-de-auditoria).
@@ -101,7 +113,15 @@ O código de saída é `0` no sucesso e `1` em qualquer erro. O erro sai no stde
 
 Os códigos mais comuns:
 
-- `BLOCKED_READONLY_MODE`, `BLOCKED_STATEMENT_TYPE`: o comando não é de leitura.
+- `BLOCKED_READONLY_MODE`, `BLOCKED_STATEMENT_TYPE`: o comando não é de leitura. Escrita vai por `mutate`.
+- `BLOCKED_PROFILE`: o perfil da conexão não libera a operação, ou o servidor MCP roda com `--readonly`.
+- `BLOCKED_MISSING_WHERE`, `BLOCKED_TAUTOLOGICAL_WHERE`: `UPDATE` ou `DELETE` sem filtro, ou com filtro que vale para todas as linhas.
+- `BLOCKED_DELETE_DISABLED`: `DELETE` numa conexão sem `--allow-delete`.
+- `BLOCKED_AFFECTED_ROWS`: a escrita passa do teto de linhas afetadas. Se já tinha executado, foi desfeita.
+- `BLOCKED_MUTATION_SHAPE`: escrita em mais de uma tabela, `REPLACE`, `WITH` ou chave estrangeira em cascata.
+- `BLOCKED_TABLE_ENGINE`: escrita em view ou em tabela que não é InnoDB.
+- `BLOCKED_SYSTEM_PROCESS`: `kill` numa thread do próprio servidor.
+- `PROD_WRITE_BLOCKED`: `conn edit` que amplia a escrita numa conexão `prod` sem `--allow-prod-write`.
 - `BLOCKED_TABLE_ACCESS`: tabela fora da política da conexão.
 - `BLOCKED_SENSITIVE_SCHEMA`: área de sistema (`mysql`, `performance_schema`, `sys` ou o processlist). Para processos, travas e consultas lentas, use `processlist`, `locks` e `slow-queries`.
 - `BLOCKED_SENSITIVE_COLUMN`: coluna protegida pela redação fora da lista do `SELECT` principal, ou `EXPLAIN` com `FORMAT`/`ANALYZE`; veja [Colunas protegidas](seguranca.md#colunas-protegidas).

@@ -171,7 +171,7 @@ O mesmo binário `dbgate` expõe todas as capacidades através de uma camada de 
 
 ### Comandos principais da CLI
 
-- `dbgate mcp`: inicia o servidor MCP em transporte stdio (com flags opcionais como `--connection <alias>` para travar o MCP em uma única conexão ou `--readonly` para forçar somente leitura global na sessão; `--readonly` entra na Fase 5, junto com a escrita que ela bloqueia).
+- `dbgate mcp`: inicia o servidor MCP em transporte stdio (com flags opcionais como `--connection <alias>` para travar o MCP em uma única conexão ou `--readonly` para forçar somente leitura global na sessão).
 - `dbgate conn <add|import|list|show|test|edit|remove|default>`: gerenciamento completo de conexões no cofre do sistema.
 - `dbgate query <sql> [-c <alias>] [--format <fmt>] [--limit <n>] [--dry-run] [--write]`: executa consultas passando pelo Query Guard e Output Engine.
 - `dbgate explain <sql> [-c <alias>]`: analisa o plano de execução e alertas de custo.
@@ -308,6 +308,7 @@ dbgate/
 - Implementar proteção de row-cap em transação com `ROLLBACK` automático + modo `dry_run` para estimar linhas afetadas antes de aplicar.
 - Habilitar ações ativas de manutenção (`optimize_table` e `kill_process`) sob perfil `maintenance` explícito, tanto na CLI quanto no MCP (quando autorizado na conexão).
 - Implementar `dbgate mcp --readonly`, que força somente leitura na sessão MCP mesmo em conexão com escrita liberada.
+  - Entregue: `mutate` (tool `run_mutation`) com freio de `LIMIT teto+1`, preflight dentro da transação, só InnoDB, recusa de cascata e `--dry-run`; `kill` e `optimize` (tools `kill_process` e `optimize_table`) em conexão própria; perfis exatos por origem no `conn edit`, com `--allow-prod-write` para ampliar a escrita em `prod`; `dbgate mcp --readonly` esconde as tools de escrita. `custom` segue sem suporte, e `ANALYZE TABLE` ficou de fora do `maintenance`.
 
 ### Fase 6 — Empacotamento e publicação open source
 - Documentação completa em pt-BR (`README.md`, guia de configuração para clientes MCP, guia de segurança e políticas).

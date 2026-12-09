@@ -1,14 +1,15 @@
 # dbgate
 
-Gateway somente leitura para MySQL em binário único: CLI para pessoas e servidor MCP para agentes de IA.
+Gateway para MySQL em binário único: CLI para pessoas e servidor MCP para agentes de IA. Lê por padrão; escreve só onde a conexão libera.
 
 - As credenciais ficam no cofre do sistema operacional, nunca em arquivo.
 - Toda consulta passa pelo Query Guard, que analisa o SQL pela AST e só libera leitura.
 - Antes de cada `SELECT`, o preflight estima o custo pelo plano do MySQL e, em produção, recusa consultas pesadas.
 - Toda resposta passa pelo Output Engine, que limita o tamanho e mascara dados sensíveis.
+- Escrita e manutenção (`mutate`, `kill`, `optimize`) exigem um perfil próprio na conexão, que só um humano libera pela CLI. A escrita tem teto de linhas afetadas, desfaz o que passa dele e tem `--dry-run`.
 - Cada operação fica numa trilha de auditoria local, que `dbgate audit` mostra.
 
-Estado atual: v1, só leitura. Escrita, `kill` e `optimize` ainda não existem.
+Estado atual: v1.1. Toda conexão nasce somente leitura.
 
 ## Instalação
 
@@ -49,10 +50,10 @@ O binário vai para `~/.cargo/bin/dbgate`. O `--locked` usa as versões do `Carg
 
 ## Documentação
 
-- [Conexões](docs/conexoes.md): cadastro, edição, política de tabelas, conexão padrão e privilégios do usuário MySQL.
-- [CLI](docs/cli.md): comandos de leitura, formatos de saída, resultados grandes, trilha de auditoria e erros.
-- [MCP](docs/mcp.md): configuração no cliente, as 19 tools e o fluxo recomendado para o agente.
-- [Segurança](docs/seguranca.md): o que o Query Guard aceita e bloqueia, preflight, redação, trilha de auditoria e limites conhecidos.
+- [Conexões](docs/conexoes.md): cadastro, edição, perfis de escrita e manutenção, política de tabelas, conexão padrão e privilégios do usuário MySQL.
+- [CLI](docs/cli.md): comandos, formatos de saída, resultados grandes, trilha de auditoria e erros.
+- [MCP](docs/mcp.md): configuração no cliente, `--readonly`, as 22 tools e o fluxo recomendado para o agente.
+- [Segurança](docs/seguranca.md): o que o Query Guard aceita e bloqueia, preflight, perfis, escrita controlada, manutenção, redação, trilha de auditoria e limites conhecidos.
 - [Testes](docs/testes.md): suíte sem banco e suítes contra o MySQL de teste em Docker.
 
 ## Licença
