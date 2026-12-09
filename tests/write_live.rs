@@ -201,6 +201,37 @@ async fn cascading_foreign_keys_are_refused() {
 
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn stored_functions_and_views_are_refused() {
+    // Sem regra de tabela, a view chega à escrita em vez de parar na conferência de views.
+    let live = writer(|config| config.security.deny_tables.clear());
+    let effects = "SELECT COUNT(*) FROM side_effects";
+    let before = count(effects).await;
+
+    for sql in [
+        "UPDATE items SET note = 'f' WHERE id = 701 AND record_side_effect() = 0",
+        "UPDATE items SET note = 'f' WHERE id = 701 AND app_write.record_side_effect() = 0",
+        // A view não pode ler a tabela alterada (o MySQL recusa com o erro 1443).
+        "UPDATE parents SET label = label WHERE id IN (SELECT id FROM items_effect WHERE id = 701)",
+        "INSERT INTO inserts (label) SELECT 'f' FROM items_effect WHERE id = 701",
+    ] {
+        let err = mutate(&live, sql, MutationMode::DryRun)
+            .await
+            .expect_err(sql);
+        assert_eq!(err.code(), ErrorCode::BlockedMutationShape, "{sql}: {err}");
+    }
+    assert_eq!(count(effects).await, before, "a função não pode ter rodado");
+
+    mutate(
+        &live,
+        "UPDATE items SET note = LOWER('F') WHERE id = 701",
+        MutationMode::DryRun,
+    )
+    .await
+    .expect("função nativa segue aceita");
+}
+
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn only_innodb_tables_take_writes() {
     // Sem regra de tabela, a view não passa pela conferência das tabelas que ela lê e chega à
     // checagem de engine.

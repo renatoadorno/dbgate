@@ -99,7 +99,8 @@ Só um humano muda o perfil, pela CLI ([Conexões](conexoes.md#perfis-de-escrita
 
 - fora do banco da conexão: `BLOCKED_TABLE_ACCESS`;
 - em view ou em tabela que não é InnoDB, porque o `ROLLBACK` não desfaria: `BLOCKED_TABLE_ENGINE`;
-- quando uma chave estrangeira mudaria linhas de outras tabelas em cascata (`DELETE` com `ON DELETE CASCADE`/`SET NULL`, ou chave referenciada alterada com `ON UPDATE`): `BLOCKED_MUTATION_SHAPE`. Essas linhas ficam fora da contagem do MySQL.
+- quando uma chave estrangeira mudaria linhas de outras tabelas em cascata (`DELETE` com `ON DELETE CASCADE`/`SET NULL`, ou chave referenciada alterada com `ON UPDATE`): `BLOCKED_MUTATION_SHAPE`. Essas linhas ficam fora da contagem do MySQL;
+- quando a mutação chama uma função armazenada, que gravaria fora da contagem (`WHERE id = 7 AND purge() = 0`), ou lê uma view, que pode chamar uma: `BLOCKED_MUTATION_SHAPE`. Função com schema no nome (`app.purge()`) já é recusada pelo guard. Funções nativas (`LOWER`, `NOW`) seguem aceitas.
 
 Trigger não é recusado, porque costuma gravar auditoria, mas sai em aviso: o que ele grava fica fora da contagem e do teto.
 
@@ -168,4 +169,6 @@ As regras e os limites de saída são os padrões acima. A CLI ainda não oferec
 - **O freio limita, não impede o trabalho.** Até o teto, as linhas são escritas e travadas antes do `ROLLBACK`, e o plano ainda pode varrer muitas linhas para achá-las. Em `prod`, o preflight recusa o plano caro antes da escrita.
 - **O `--dry-run` executa de verdade.** Trava as linhas até o `ROLLBACK`, dispara os triggers e consome valores de `AUTO_INCREMENT`.
 - **Trigger fica fora do teto.** O aviso só aparece quando o usuário MySQL tem o privilégio `TRIGGER` na tabela; sem ele, o `information_schema` não mostra o trigger.
+- **A recusa de cascata depende do que o usuário enxerga.** O `information_schema` só mostra a chave estrangeira de uma tabela filha em que o usuário tem algum privilégio, mas a cascata roda sem exigir privilégio nela. Uma conta com escrita só por tabela, sem `SELECT` no banco, apaga em cascata linhas de tabelas que não vê. Dê `SELECT` no banco inteiro à conta de escrita ([Conexões](conexoes.md#usuário-mysql-recomendado)); filha em outro banco continua fora da conferência se a conta não tiver privilégio lá.
+- **Uma função nativa homônima de função armazenada também é recusada.** Se o banco tem uma função armazenada `lower`, a mutação com `LOWER(...)` é recusada, mesmo que o MySQL chame a nativa.
 - **O `kill` confere o processo e depois o interrompe.** Nesse intervalo, a consulta pode terminar e a sessão começar outra, que é a interrompida.

@@ -31,7 +31,9 @@ O seed cria os bancos `app` (leitura) e `app_write` (escrita e manutenção) e t
 
 - `ro`: só `SELECT` em `app`. É o usuário da maioria dos testes.
 - `ops`: `SELECT`, `SHOW VIEW`, `PROCESS` e leitura de `performance_schema` e `sys`, para os testes de monitoramento.
-- `rw`: `SELECT` e `UPDATE` em `app`, para segurar uma trava nos testes de espera por lock; `SELECT`, `INSERT`, `UPDATE` e `DELETE` em `app_write` e `TRIGGER` numa tabela, para os testes de escrita, `kill` e `optimize`.
+- `rw`: `SELECT` e `UPDATE` em `app`, para segurar uma trava nos testes de espera por lock; `SELECT`, `INSERT`, `UPDATE` e `DELETE` em `app_write`, `TRIGGER` numa tabela e `EXECUTE` numa função que grava fora da tabela alvo, para os testes de escrita, `kill` e `optimize`.
+
+Mudanças no seed só valem com `--fresh`.
 
 Para rodar sem o script, suba o banco com `docker compose up --detach --wait` e exporte:
 

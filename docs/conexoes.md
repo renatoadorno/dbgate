@@ -128,8 +128,12 @@ Sem `PROCESS`, o MySQL mostra só as sessões do próprio usuário. Nesse caso, 
 Para escrita e manutenção, use outra conexão, com um usuário MySQL próprio e só os privilégios do perfil:
 
 ```sql
--- safe-write: só as tabelas que o agente pode alterar; DELETE só se liberar --allow-delete
-GRANT SELECT, INSERT, UPDATE ON app.pedidos TO 'dbgate_rw'@'%';
+-- safe-write: leitura do banco todo, para o dbgate enxergar as tabelas filhas das chaves
+-- estrangeiras e recusar a cascata; escrita só nas tabelas que o agente pode alterar
+GRANT SELECT ON app.* TO 'dbgate_rw'@'%';
+GRANT INSERT, UPDATE ON app.pedidos TO 'dbgate_rw'@'%';
+-- DELETE só se liberar --allow-delete
+GRANT DELETE ON app.pedidos TO 'dbgate_rw'@'%';
 -- avisos de trigger na escrita
 GRANT TRIGGER ON app.pedidos TO 'dbgate_rw'@'%';
 

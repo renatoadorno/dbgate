@@ -116,7 +116,7 @@ SELECT n, 'many' FROM seq;
 INSERT INTO app_write.items (id, bucket) VALUES
     (201, 'apply'), (202, 'apply'), (203, 'apply'),
     (301, 'dry'), (302, 'dry'), (303, 'dry'), (304, 'dry'), (305, 'dry'),
-    (501, 'locked'), (601, 'scan');
+    (501, 'locked'), (601, 'scan'), (701, 'func');
 
 CREATE TABLE app_write.item_log (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -144,6 +144,20 @@ CREATE TABLE app_write.inserts (
     label VARCHAR(20) NOT NULL
 );
 
+-- Função armazenada que grava fora da tabela alvo, chamada direto ou por uma view: o que ela
+-- grava não entra na contagem do MySQL, e a escrita que a alcança precisa ser recusada.
+CREATE TABLE app_write.side_effects (id INT AUTO_INCREMENT PRIMARY KEY);
+DELIMITER //
+CREATE FUNCTION app_write.record_side_effect() RETURNS INT DETERMINISTIC MODIFIES SQL DATA
+BEGIN
+    INSERT INTO app_write.side_effects () VALUES ();
+    RETURN 0;
+END //
+DELIMITER ;
+CREATE VIEW app_write.items_effect AS
+    SELECT id FROM app_write.items WHERE app_write.record_side_effect() = 0;
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON app_write.* TO 'rw'@'%';
+GRANT EXECUTE ON FUNCTION app_write.record_side_effect TO 'rw'@'%';
 -- Sem `TRIGGER` na tabela, o `information_schema.TRIGGERS` não mostra o trigger dela.
 GRANT TRIGGER ON app_write.items TO 'rw'@'%';

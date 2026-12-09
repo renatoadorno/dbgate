@@ -118,7 +118,7 @@ Os códigos mais comuns:
 - `BLOCKED_MISSING_WHERE`, `BLOCKED_TAUTOLOGICAL_WHERE`: `UPDATE` ou `DELETE` sem filtro, ou com filtro que vale para todas as linhas.
 - `BLOCKED_DELETE_DISABLED`: `DELETE` numa conexão sem `--allow-delete`.
 - `BLOCKED_AFFECTED_ROWS`: a escrita passa do teto de linhas afetadas. Se já tinha executado, foi desfeita.
-- `BLOCKED_MUTATION_SHAPE`: escrita em mais de uma tabela, `REPLACE`, `WITH` ou chave estrangeira em cascata.
+- `BLOCKED_MUTATION_SHAPE`: escrita em mais de uma tabela, `REPLACE`, `WITH`, chave estrangeira em cascata, função armazenada ou leitura de view.
 - `BLOCKED_TABLE_ENGINE`: escrita em view ou em tabela que não é InnoDB.
 - `BLOCKED_SYSTEM_PROCESS`: `kill` numa thread do próprio servidor.
 - `PROD_WRITE_BLOCKED`: `conn edit` que amplia a escrita numa conexão `prod` sem `--allow-prod-write`.

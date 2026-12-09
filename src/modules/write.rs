@@ -2,9 +2,9 @@
 //! linhas vale para a tabela alvo e a execução roda numa transação própria.
 //!
 //! O teto conta só as linhas da tabela alvo. Por isso a escrita recusa o que muda outras
-//! tabelas sem entrar na contagem: view e engine sem transação (o `ROLLBACK` não desfaz) e
-//! chave estrangeira em cascata. Trigger não é recusado, porque costuma gravar auditoria, mas
-//! sai em aviso.
+//! tabelas sem entrar na contagem: view e engine sem transação (o `ROLLBACK` não desfaz),
+//! chave estrangeira em cascata e função armazenada, chamada direto ou por uma view lida.
+//! Trigger não é recusado, porque costuma gravar auditoria, mas sai em aviso.
 
 use serde::Serialize;
 
@@ -14,7 +14,7 @@ use crate::db::mysql::MutationMode;
 use crate::modules::Session;
 use crate::modules::rows::{column_index, text_at};
 use crate::modules::views::check_view_sources;
-use crate::security::{MutationDecision, StatementCategory, TableRef};
+use crate::security::{MutationDecision, StatementCategory, TableRef, stored_function_error};
 
 /// Desfecho de uma escrita: o que mudou ou, no `dry_run`, o que mudaria.
 #[derive(Debug, Clone, Serialize)]
@@ -56,6 +56,8 @@ pub async fn mutate(
     check_view_sources(session, &decision.referenced_tables).await?;
     let table = confirm_target(session, &decision.target).await?;
     check_cascades(session, &decision, &table).await?;
+    check_stored_functions(session, &decision).await?;
+    check_no_views(session, &decision).await?;
 
     let mut warnings = decision.warnings.clone();
     warnings.extend(trigger_warnings(session, &decision, &table).await?);
@@ -186,6 +188,63 @@ async fn check_cascades(
 
 fn changes_children(rule: &str) -> bool {
     matches!(rule, "CASCADE" | "SET NULL" | "SET DEFAULT")
+}
+
+/// Função sem schema no nome pode ser armazenada no banco da conexão. O `information_schema`
+/// mostra as funções que o usuário pode executar, ou seja, todas que a mutação conseguiria
+/// chamar; uma homônima de função nativa também é recusada.
+async fn check_stored_functions(session: &Session<'_>, decision: &MutationDecision) -> Result<()> {
+    const FUNCTIONS: &str = "SELECT ROUTINE_NAME AS routine_name FROM information_schema.ROUTINES \
+         WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE = 'FUNCTION'";
+
+    if decision.called_functions.is_empty() {
+        return Ok(());
+    }
+    let found = session.catalog(&CatalogQuery::new(FUNCTIONS)).await?;
+    let name = column_index(&found, "routine_name");
+    for row in &found.rows {
+        let Some(stored) = text_at(row, name) else {
+            continue;
+        };
+        let called = decision
+            .called_functions
+            .iter()
+            .any(|function| function.eq_ignore_ascii_case(stored));
+        if called {
+            return Err(stored_function_error(stored));
+        }
+    }
+    Ok(())
+}
+
+/// Ler uma view dentro da escrita roda o que ela chama, inclusive função armazenada que
+/// grava; a escrita só lê tabelas.
+async fn check_no_views(session: &Session<'_>, decision: &MutationDecision) -> Result<()> {
+    const VIEW: &str = "SELECT TABLE_NAME AS view_name FROM information_schema.TABLES \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND TABLE_TYPE = 'VIEW'";
+
+    let database = session.config().database.as_str();
+    for table in &decision.referenced_tables {
+        let schema = table.schema.as_deref().unwrap_or(database);
+        let found = session
+            .catalog(
+                &CatalogQuery::new(VIEW)
+                    .bind_text(schema)
+                    .bind_text(table.table.as_str()),
+            )
+            .await?;
+        if found.rows.is_empty() {
+            continue;
+        }
+        return Err(DbgateError::BlockedMutationShape {
+            reason: format!(
+                "a mutação lê a view `{}`: uma view pode chamar função armazenada, que grava fora da contagem de linhas afetadas.",
+                table.display_name()
+            ),
+            hint: "Leia direto das tabelas da view, com subquery no `WHERE`.".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Trigger grava fora da contagem; o `information_schema` só mostra os das tabelas em que o

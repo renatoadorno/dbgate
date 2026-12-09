@@ -40,9 +40,8 @@ fn widened_write(existing: &ConnectionConfig, updated: &ConnectionConfig) -> Opt
         }
     }
 
-    if !writes_data(updated) {
-        return None;
-    }
+    // Vale em qualquer perfil: deixar `DELETE` ou teto armados para uma troca de perfil futura
+    // também amplia a escrita, e a recusa precisa citar a mudança que a amplia.
     if updated.security.allow_delete && (!was_prod || !existing.security.allow_delete) {
         return Some("liberar `DELETE`".to_string());
     }
@@ -53,11 +52,6 @@ fn widened_write(existing: &ConnectionConfig, updated: &ConnectionConfig) -> Opt
         ));
     }
     None
-}
-
-fn writes_data(config: &ConnectionConfig) -> bool {
-    config.security.profile == SecurityProfile::SafeWrite
-        || config.security.mcp_profile == SecurityProfile::SafeWrite
 }
 
 #[cfg(test)]
@@ -148,6 +142,21 @@ mod tests {
     }
 
     #[test]
+    fn arming_delete_or_the_ceiling_without_a_write_profile_needs_the_flag() {
+        let mut maintenance = connection(Environment::Prod);
+        maintenance.security.profile = SecurityProfile::Maintenance;
+        let mut deletes = maintenance.clone();
+        deletes.security.allow_delete = true;
+        let mut higher = connection(Environment::Prod);
+        higher.security.max_affected_rows += 1;
+
+        assert!(denied(&maintenance, &deletes).is_some_and(|err| err.contains("`DELETE`")));
+        assert!(
+            denied(&connection(Environment::Prod), &higher).is_some_and(|err| err.contains("teto"))
+        );
+    }
+
+    #[test]
     fn narrowing_or_unrelated_edits_pass_without_the_flag() {
         let prod = writer(Environment::Prod);
         let mut readonly = prod.clone();
@@ -158,15 +167,15 @@ mod tests {
             description: "outra".to_string(),
             ..prod.clone()
         };
-        let mut maintenance = connection(Environment::Prod);
-        maintenance.security.profile = SecurityProfile::Maintenance;
-        let mut maintenance_ceiling = maintenance.clone();
-        maintenance_ceiling.security.max_affected_rows += 1;
+        let mut no_delete = prod.clone();
+        no_delete.security.allow_delete = true;
+        let mut delete_off = no_delete.clone();
+        delete_off.security.allow_delete = false;
 
         assert_eq!(denied(&prod, &readonly), None);
         assert_eq!(denied(&prod, &lower), None);
         assert_eq!(denied(&prod, &renamed), None);
-        assert_eq!(denied(&maintenance, &maintenance_ceiling), None);
+        assert_eq!(denied(&no_delete, &delete_off), None);
     }
 
     #[test]

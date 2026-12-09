@@ -6,9 +6,11 @@
 //! para na linha seguinte ao teto, e a execução desfaz a transação quando chega nela, em vez
 //! de alterar a tabela inteira para só então desfazer.
 
+use std::ops::ControlFlow;
+
 use sqlparser::ast::{
     Assignment, AssignmentTarget, Delete, Expr, FromTable, Insert, LimitClause, OnInsert, Query,
-    SetExpr, Statement, TableFactor, TableObject, TableWithJoins, Update,
+    SetExpr, Statement, TableFactor, TableObject, TableWithJoins, Update, visit_expressions,
 };
 
 use crate::core::context::ExecutionContext;
@@ -72,6 +74,7 @@ pub fn evaluate_mutation(
     };
 
     let analysis = analyze_mutation(statement, policy, ceiling)?;
+    let called_functions = called_functions(statement)?;
     let effective_sql = build_effective_sql(sql, analysis.limit_edit)?;
     if analysis.limit_edit.is_some() {
         verify_rewritten_mutation(&effective_sql, policy, ceiling, &analysis)?;
@@ -94,6 +97,7 @@ pub fn evaluate_mutation(
         target: analysis.target,
         referenced_tables: analysis.referenced_tables,
         written_columns: written_columns(statement),
+        called_functions,
         max_affected_rows,
         limit_applied: analysis.limit_edit.map(LimitEdit::limit),
         warnings,
@@ -120,6 +124,41 @@ fn written_columns(statement: &Statement) -> Vec<String> {
         }
     }
     columns
+}
+
+/// Nomes das funções que a mutação chama. Função armazenada grava numa transação `READ WRITE`
+/// sem passar pela contagem do MySQL; com schema no nome, ela só pode ser armazenada e é
+/// recusada aqui, e as demais o catálogo confere antes da execução.
+fn called_functions(statement: &Statement) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    let found = visit_expressions(statement, |expr| {
+        let Expr::Function(function) = expr else {
+            return ControlFlow::Continue(());
+        };
+        if function.name.0.len() > 1 {
+            return ControlFlow::Break(stored_function_error(&function.name.to_string()));
+        }
+        if let Some(name) = last_object_ident(&function.name)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+        ControlFlow::Continue(())
+    });
+    match found {
+        ControlFlow::Break(err) => Err(err),
+        ControlFlow::Continue(()) => Ok(names),
+    }
+}
+
+/// Recusa a mutação que chama uma função armazenada.
+pub fn stored_function_error(function: &str) -> DbgateError {
+    shape_error(
+        &format!(
+            "a mutação chama a função armazenada `{function}`: o que ela grava fica fora da contagem e do teto de linhas afetadas."
+        ),
+        "Calcule o valor antes com `dbgate query` (tool `run_query`) e passe o resultado como literal.",
+    )
 }
 
 fn analyze_mutation(
@@ -506,5 +545,27 @@ mod tests {
 
         verify_rewritten_mutation(&format!("{original} LIMIT 51"), &policy, ceiling, &analysis)
             .expect("reescrita fiel deveria ser aceita");
+    }
+
+    #[test]
+    fn qualified_functions_are_refused_and_the_others_go_to_the_catalog() {
+        let qualified = parse_single_statement(
+            "UPDATE orders SET status = 'x' WHERE id = 7 AND audit.purge() = 0",
+            usize::MAX,
+        )
+        .expect("SQL válido");
+        let plain = parse_single_statement(
+            "UPDATE orders SET status = LOWER('X') WHERE id = 7 AND purge() = 0 AND lower(status) <> 'y'",
+            usize::MAX,
+        )
+        .expect("SQL válido");
+
+        let err = called_functions(&qualified).expect_err("função com schema");
+        assert_eq!(err.code(), ErrorCode::BlockedMutationShape);
+        assert!(err.to_string().contains("`audit.purge`"), "{err}");
+        assert_eq!(
+            called_functions(&plain).expect("funções sem schema"),
+            ["LOWER", "purge", "lower"]
+        );
     }
 }

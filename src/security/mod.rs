@@ -13,6 +13,8 @@ mod rules;
 pub mod tables;
 mod tautology;
 
+pub use mutation::stored_function_error;
+
 use std::fmt;
 
 use serde::Serialize;
@@ -147,6 +149,10 @@ pub struct MutationDecision {
     /// UPDATE`): mudar uma chave referenciada dispara `ON UPDATE CASCADE` nas filhas.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub written_columns: Vec<String>,
+    /// Funções chamadas sem schema: nativas ou armazenadas no banco da conexão, o que só o
+    /// catálogo diz.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub called_functions: Vec<String>,
     /// Teto de linhas afetadas; acima dele a execução desfaz a transação.
     pub max_affected_rows: u64,
     /// `LIMIT` acrescentado como freio, se houver.
