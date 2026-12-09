@@ -113,7 +113,7 @@ fn ensure_auto_limit(policy: &SecurityPolicy, max_rows: u64, reason: String) -> 
     Err(DbgateError::BlockedLimitExceeded { reason, max_rows })
 }
 
-fn u64_literal(expr: &Expr) -> Option<(u64, &ValueWithSpan)> {
+pub(super) fn u64_literal(expr: &Expr) -> Option<(u64, &ValueWithSpan)> {
     let Expr::Value(literal) = expr else {
         return None;
     };

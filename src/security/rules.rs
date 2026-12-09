@@ -209,7 +209,7 @@ fn validate_show_table_status_allowlist(
     Ok(())
 }
 
-fn classify_statement(stmt: &Statement) -> StatementCategory {
+pub(super) fn classify_statement(stmt: &Statement) -> StatementCategory {
     if let Some(category) = classify_read_or_dml(stmt) {
         return category;
     }
@@ -294,7 +294,7 @@ fn classify_ddl_or_admin(stmt: &Statement) -> StatementCategory {
     }
 }
 
-fn operation_label(stmt: &Statement) -> String {
+pub(super) fn operation_label(stmt: &Statement) -> String {
     let text = stmt.to_string();
     let mut parts = Vec::new();
     for (idx, word) in text.split_whitespace().enumerate() {
@@ -306,7 +306,7 @@ fn operation_label(stmt: &Statement) -> String {
     parts.join(" ")
 }
 
-fn validate_schema_and_tables(
+pub(super) fn validate_schema_and_tables(
     tables: &[TableRef],
     explicit_schemas: &[String],
     policy: &SecurityPolicy,

@@ -605,17 +605,37 @@ fn rejects_limit_forms_mysql_does_not_accept() {
 }
 
 #[test]
-fn respects_effective_profile_per_execution_source() {
-    let mut policy = default_policy();
-    policy.profile = SecurityProfile::SafeWrite;
-    policy.mcp_profile = SecurityProfile::Readonly;
+fn every_supported_profile_reads_and_custom_fails_closed() {
+    for profile in [
+        SecurityProfile::Readonly,
+        SecurityProfile::SafeWrite,
+        SecurityProfile::Maintenance,
+    ] {
+        let mut policy = default_policy();
+        policy.mcp_profile = profile;
+        QueryGuard::validate_readonly("SELECT 1", &policy, &ExecutionContext::mcp(), None)
+            .unwrap_or_else(|err| panic!("`{profile}` deveria ler: {err}"));
+    }
 
-    // MCP permanece em `readonly` e permite SELECT normalmente.
+    let mut policy = default_policy();
+    policy.profile = SecurityProfile::Custom;
     let mcp_ctx = ExecutionContext::mcp();
     assert!(QueryGuard::validate_readonly("SELECT 1", &policy, &mcp_ctx, None).is_ok());
-
-    // CLI com perfil ainda não habilitado na v1 falha fechado explicitamente.
     let cli_ctx = ExecutionContext::cli();
     let err = QueryGuard::validate_readonly("SELECT 1", &policy, &cli_ctx, None).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::BlockedProfile);
+}
+
+#[test]
+fn the_read_path_never_writes_even_under_safe_write() {
+    let mut policy = default_policy();
+    policy.mcp_profile = SecurityProfile::SafeWrite;
+    let err = QueryGuard::validate_readonly(
+        "UPDATE orders SET status = 'paid' WHERE id = 7",
+        &policy,
+        &ExecutionContext::mcp(),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(err.code(), ErrorCode::BlockedReadonlyMode);
 }

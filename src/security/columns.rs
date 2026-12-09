@@ -15,9 +15,9 @@
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    AnalyzeFormat, AnalyzeFormatKind, BinaryOperator, Cte, Expr, Join, Query, Select, SelectItem,
-    SetExpr, Statement, TableAlias, TableFactor, TableWithJoins, UtilityOption, Visit, Visitor,
-    With,
+    AnalyzeFormat, AnalyzeFormatKind, Assignment, AssignmentTarget, BinaryOperator, Cte, Expr,
+    Insert, Join, OnInsert, Query, Select, SelectItem, SetExpr, Statement, TableAlias, TableFactor,
+    TableWithJoins, Update, UtilityOption, Visit, Visitor, With,
 };
 
 use crate::core::error::{DbgateError, Result};
@@ -56,6 +56,22 @@ pub fn check_protected_columns(statement: &Statement, rules: &ColumnRules) -> Re
     }
 }
 
+/// Recusa a mutação que copia uma coluna protegida para outra coluna, onde a leitura a
+/// veria sem máscara. Filtros continuam livres, como na leitura; o valor só pode voltar para
+/// a própria coluna (`SET email = LOWER(email)`).
+pub fn check_written_columns(statement: &Statement, rules: &ColumnRules) -> Result<()> {
+    if rules.is_empty() {
+        return Ok(());
+    }
+    let walker = Walker { rules };
+    match statement {
+        Statement::Insert(insert) => walker.insert(insert),
+        Statement::Update(update) => walker.update(update),
+        // `DELETE` não grava valor.
+        _ => Ok(()),
+    }
+}
+
 /// Opção do `EXPLAIN` que troca o plano tradicional por um que cita valores.
 fn plan_with_row_values(
     analyze: bool,
@@ -90,6 +106,7 @@ enum Place {
     Assignment,
     Values,
     Plan,
+    WrittenValue,
 }
 
 impl Place {
@@ -104,6 +121,9 @@ impl Place {
             Self::Assignment => "uma atribuição a variável (`:=`)",
             Self::Values => "uma lista `VALUES`",
             Self::Plan => "um EXPLAIN cujo plano cita valores lidos das linhas",
+            Self::WrittenValue => {
+                "um valor gravado em outra coluna (a coluna protegida só pode alimentar ela mesma)"
+            }
         }
     }
 }
@@ -345,10 +365,53 @@ impl Walker<'_> {
         }
     }
 
+    fn insert(&self, insert: &Insert) -> Result<()> {
+        if let Some(source) = &insert.source {
+            self.query(source, Projection::Renamed(Place::WrittenValue))?;
+        }
+        for assignment in &insert.assignments {
+            self.assignment(assignment)?;
+        }
+        if let Some(OnInsert::DuplicateKeyUpdate(assignments)) = &insert.on {
+            for assignment in assignments {
+                self.assignment(assignment)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&self, update: &Update) -> Result<()> {
+        self.table_with_joins(&update.table)?;
+        for assignment in &update.assignments {
+            self.assignment(assignment)?;
+        }
+        self.scan(&update.from, Mode::Filter)?;
+        self.scan(&update.selection, Mode::Filter)?;
+        self.scan(&update.order_by, Mode::Filter)?;
+        self.scan(&update.limit, Mode::Filter)
+    }
+
+    fn assignment(&self, assignment: &Assignment) -> Result<()> {
+        let own_column = match &assignment.target {
+            AssignmentTarget::ColumnName(name) => last_object_ident(name),
+            AssignmentTarget::Tuple(_) => None,
+        };
+        self.scan_with(
+            &assignment.value,
+            Mode::Value(Place::WrittenValue),
+            own_column.as_deref(),
+        )
+    }
+
     fn scan<T: Visit>(&self, node: &T, mode: Mode) -> Result<()> {
+        self.scan_with(node, mode, None)
+    }
+
+    fn scan_with<T: Visit>(&self, node: &T, mode: Mode, own_column: Option<&str>) -> Result<()> {
         let mut scanner = Scanner {
             walker: self,
             mode,
+            own_column,
             handed_off: Vec::new(),
             exempt_depth: 0,
             assignment_depth: 0,
@@ -374,6 +437,8 @@ enum Mode {
 struct Scanner<'w, 'r> {
     walker: &'w Walker<'r>,
     mode: Mode,
+    /// Coluna que recebe o valor numa atribuição: lê-la de volta não expõe nada.
+    own_column: Option<&'w str>,
     /// Uma entrada por subquery aberta: `true` quando o `Walker` cuida dela.
     handed_off: Vec<bool>,
     exempt_depth: usize,
@@ -395,6 +460,12 @@ impl Scanner<'_, '_> {
 
     fn check(&self, column: &str) -> ControlFlow<DbgateError> {
         if !self.walker.is_protected(column) {
+            return ControlFlow::Continue(());
+        }
+        let is_own_column = self
+            .own_column
+            .is_some_and(|own| own.eq_ignore_ascii_case(column));
+        if is_own_column && self.assignment_depth == 0 {
             return ControlFlow::Continue(());
         }
         if self.assignment_depth > 0 {

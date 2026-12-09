@@ -77,8 +77,11 @@ pub struct SecurityPolicy {
     pub mcp_profile: SecurityProfile,
     /// Teto máximo de linhas retornadas por consulta.
     pub max_rows: u64,
-    /// Teto máximo de linhas afetadas em mutações futuras.
+    /// Teto de linhas afetadas por mutação; acima dele a mutação é desfeita.
     pub max_affected_rows: u64,
+    /// Libera `DELETE` no perfil `safe-write`, que sem isso aceita só `INSERT` e `UPDATE`.
+    #[serde(default)]
+    pub allow_delete: bool,
     /// Tamanho máximo em bytes de uma consulta SQL.
     #[serde(default = "default_max_query_bytes")]
     pub max_query_bytes: usize,
@@ -108,6 +111,7 @@ impl SecurityPolicy {
             mcp_profile: SecurityProfile::Readonly,
             max_rows: DEFAULT_MAX_ROWS,
             max_affected_rows: DEFAULT_MAX_AFFECTED_ROWS,
+            allow_delete: false,
             max_query_bytes: DEFAULT_MAX_QUERY_BYTES,
             auto_limit: true,
             block_mysql_system_schema: true,

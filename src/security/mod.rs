@@ -5,11 +5,13 @@ mod columns;
 mod inspector;
 mod limit;
 pub mod literals;
+mod mutation;
 mod parser;
 pub mod preflight;
 mod rewrite;
 mod rules;
 pub mod tables;
+mod tautology;
 
 use std::fmt;
 
@@ -124,6 +126,33 @@ pub struct GuardDecision {
     pub warnings: Vec<String>,
 }
 
+/// Decisão do Query Guard sobre um `INSERT`, `UPDATE` ou `DELETE` do perfil `safe-write`.
+#[derive(Debug, Clone, Serialize)]
+pub struct MutationDecision {
+    /// Identificador único da requisição originária.
+    pub request_id: Uuid,
+    /// Origem da execução (CLI ou MCP).
+    pub source: ExecutionSource,
+    /// Mutação recebida.
+    pub original_sql: String,
+    /// Mutação enviada ao banco, com o freio de `LIMIT` quando ele entrou.
+    pub effective_sql: String,
+    /// `Insert`, `Update` ou `Delete`.
+    pub category: StatementCategory,
+    /// Tabela alterada.
+    pub target: TableRef,
+    /// Todas as tabelas físicas citadas, a alterada inclusive.
+    pub referenced_tables: Vec<TableRef>,
+    /// Teto de linhas afetadas; acima dele a execução desfaz a transação.
+    pub max_affected_rows: u64,
+    /// `LIMIT` acrescentado como freio, se houver.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_applied: Option<u64>,
+    /// Avisos de reescrita emitidos pelo guard.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
 /// Ponto de entrada único para validação de segurança de consultas SQL.
 pub struct QueryGuard;
 
@@ -151,6 +180,31 @@ impl QueryGuard {
         Self::validate(sql, security, Some(&protected), ctx, override_limit)
     }
 
+    /// Regras do perfil `safe-write` para um `INSERT`, `UPDATE` ou `DELETE`, com o freio de
+    /// linhas e as colunas protegidas nos valores gravados.
+    pub fn validate_mutation(
+        sql: &str,
+        security: &SecurityPolicy,
+        output: &OutputPolicy,
+        ctx: &ExecutionContext,
+    ) -> Result<MutationDecision> {
+        let profile = security.effective_profile(ctx.source);
+        if profile != SecurityProfile::SafeWrite {
+            return Err(DbgateError::BlockedProfile {
+                operation: "escrita (`INSERT`, `UPDATE`, `DELETE`)".to_string(),
+                profile,
+                required: SecurityProfile::SafeWrite,
+            });
+        }
+        let protected = ColumnRules::compile(&output.redaction_rules)?;
+
+        let sql = sql.trim();
+        let statement = parser::parse_single_statement(sql, security.max_query_bytes)?;
+        let decision = mutation::evaluate_mutation(sql, &statement, security, ctx)?;
+        columns::check_written_columns(&statement, &protected)?;
+        Ok(decision)
+    }
+
     fn validate(
         sql: &str,
         policy: &SecurityPolicy,
@@ -158,8 +212,7 @@ impl QueryGuard {
         ctx: &ExecutionContext,
         override_limit: Option<u64>,
     ) -> Result<GuardDecision> {
-        let profile = policy.effective_profile(ctx.source);
-        ensure_supported_v1_profile(profile)?;
+        ensure_profile_reads(policy.effective_profile(ctx.source))?;
 
         let sql = sql.trim();
         let statement = parser::parse_single_statement(sql, policy.max_query_bytes)?;
@@ -171,15 +224,16 @@ impl QueryGuard {
     }
 }
 
-fn ensure_supported_v1_profile(profile: SecurityProfile) -> Result<()> {
+/// Todo perfil suportado lê; `custom` ainda não tem regras e falha fechado.
+fn ensure_profile_reads(profile: SecurityProfile) -> Result<()> {
     match profile {
-        SecurityProfile::Readonly => Ok(()),
-        SecurityProfile::SafeWrite | SecurityProfile::Maintenance | SecurityProfile::Custom => {
-            Err(DbgateError::BlockedReadonlyMode {
-                operation: format!(
-                    "perfil `{profile}` ainda não habilitado nesta versão (v1 opera apenas em `readonly`)"
-                ),
-            })
+        SecurityProfile::Readonly | SecurityProfile::SafeWrite | SecurityProfile::Maintenance => {
+            Ok(())
         }
+        SecurityProfile::Custom => Err(DbgateError::BlockedProfile {
+            operation: "leitura".to_string(),
+            profile,
+            required: SecurityProfile::Readonly,
+        }),
     }
 }
