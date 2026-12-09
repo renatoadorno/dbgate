@@ -15,10 +15,10 @@ Estado atual: v1, só leitura. Escrita, `kill` e `optimize` ainda não existem.
 Requer Rust 1.94 ou mais novo.
 
 ```sh
-cargo install --path .
+cargo install --locked --path .
 ```
 
-O binário vai para `~/.cargo/bin/dbgate`.
+O binário vai para `~/.cargo/bin/dbgate`. O `--locked` usa as versões do `Cargo.lock`, as mesmas que passaram nos testes: sem ele, o `cargo install` resolve as dependências de novo.
 
 ## Início rápido
 
