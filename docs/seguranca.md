@@ -24,7 +24,7 @@ O que ele bloqueia, com o código do erro:
 - `SELECT ... INTO OUTFILE`, `DUMPFILE` ou variável: `BLOCKED_FILE_EXPORT`;
 - `SLEEP`, `BENCHMARK`, `LOAD_FILE`, as funções de lock nomeado (`GET_LOCK` e afins) e `sys_exec`/`sys_eval`: `BLOCKED_DANGEROUS_FUNCTION`;
 - comentário executável `/*! ... */` e hints que mudam a sessão (`SET_VAR`, `MAX_EXECUTION_TIME`): `BLOCKED_EXECUTABLE_COMMENT`;
-- o schema `mysql`: `BLOCKED_SENSITIVE_SCHEMA`;
+- áreas de sistema: os schemas `mysql`, `performance_schema` e `sys`, as tabelas `PROCESSLIST`, `INNODB_TRX` e `INNODB_LOCKS` do `information_schema` e `SHOW PROCESSLIST`, inclusive dentro de subconsulta, view ou função qualificada (`sys.ps_thread_stack(...)`): `BLOCKED_SENSITIVE_SCHEMA`. Essas fontes trazem o SQL de outras sessões com os literais; processos, travas e consultas lentas saem mascarados por `processlist`, `locks` e `slow-queries`;
 - tabela fora de `allow_tables`/`deny_tables`, inclusive dentro de subconsulta, CTE ou view: `BLOCKED_TABLE_ACCESS`;
 - coluna protegida pela redação num lugar que esconde o nome dela, e `EXPLAIN` fora do formato tradicional: `BLOCKED_SENSITIVE_COLUMN` (veja [Colunas protegidas](#colunas-protegidas));
 - consulta acima de 32 KB: `BLOCKED_QUERY_TOO_LARGE`.
@@ -95,7 +95,7 @@ As regras olham o nome da coluna no resultado e o nome original por trás de um 
 
 A resposta lista as colunas afetadas em `redacted_columns`. As regras valem também para as amostras do `json-schema` e para o cache de resultados.
 
-O SQL de outras sessões (`processlist`, `locks`, `slow-queries`) sai com os literais trocados por `?` e sem comentários.
+O SQL de outras sessões só chega por `processlist`, `locks` e `slow-queries`, com os literais trocados por `?` e sem comentários. A consulta do agente não lê essas fontes direto ([Query Guard](#query-guard)).
 
 O texto de erro do MySQL só chega quando cita o SQL enviado, o catálogo ou a sessão: coluna ou tabela inexistente, sintaxe, privilégio, timeout. Nos demais erros, como o `XPATH syntax error` do `EXTRACTVALUE`, que repete valores da tabela, a mensagem traz só o número do erro e o SQLSTATE.
 

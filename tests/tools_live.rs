@@ -438,6 +438,38 @@ async fn processlist_shows_other_sessions_with_masked_sql() {
     );
 }
 
+/// Com `PROCESS` e `performance_schema`, essas fontes devolveriam o SQL da outra sessão com o
+/// literal; só a tool de processlist o entrega, mascarado.
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn agent_sql_cannot_read_other_sessions_statements() {
+    let mut other = raw_connection("DBGATE_LIVE_USER", "DBGATE_LIVE_PASSWORD").await;
+    let sleeping = tokio::spawn(async move {
+        sqlx::query("SELECT SLEEP(2) AS waited, 'segredo-da-outra-sessao' AS note")
+            .fetch_all(&mut other)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let ops = Live::ops();
+    for sql in [
+        "SELECT INFO FROM information_schema.PROCESSLIST WHERE INFO LIKE '%SLEEP%'",
+        "SELECT PROCESSLIST_INFO FROM performance_schema.threads WHERE PROCESSLIST_INFO LIKE '%SLEEP%'",
+        "SHOW FULL PROCESSLIST",
+    ] {
+        let err = ops.run(query(sql)).await.expect_err("SQL de outra sessão");
+        assert_eq!(
+            err.code(),
+            ErrorCode::BlockedSensitiveSchema,
+            "{sql}: {err}"
+        );
+    }
+    sleeping
+        .await
+        .expect("tarefa da outra sessão")
+        .expect("SLEEP na outra sessão");
+}
+
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn processlist_warns_when_the_account_may_lack_process() {

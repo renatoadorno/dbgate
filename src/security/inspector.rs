@@ -5,8 +5,8 @@ use std::ops::ControlFlow;
 use std::ptr;
 
 use sqlparser::ast::{
-    Expr, Ident, ObjectName, Query, Select, SetExpr, ShowStatementInParentType, Statement, Visit,
-    Visitor,
+    Expr, Ident, ObjectName, Query, Select, SetExpr, ShowStatementInParentType, Statement, Table,
+    Visit, Visitor,
 };
 
 use crate::core::error::{DbgateError, Result};
@@ -191,6 +191,17 @@ impl Visitor for ScopeInspector {
 
     fn post_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
         let query_ptr = ptr::from_ref(query) as usize;
+        // `TABLE t` não passa por `pre_visit_relation`. Aqui as CTEs da consulta já estão em
+        // escopo.
+        let mut leaves = Vec::new();
+        collect_set_leaves(query.body.as_ref(), &mut leaves);
+        for leaf in leaves {
+            if let SetExpr::Table(table) = leaf
+                && let Some(table_ref) = table_command_ref(table)
+            {
+                self.record_table_ref(table_ref);
+            }
+        }
         self.frames.pop();
         self.mark_cte_finished_in_parent(query_ptr);
         ControlFlow::Continue(())
@@ -207,9 +218,13 @@ impl Visitor for ScopeInspector {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-        if let Expr::Function(func) = expr
-            && let Some(fn_name) = last_object_ident(&func.name)
-        {
+        let Expr::Function(func) = expr else {
+            return ControlFlow::Continue(());
+        };
+        if let Some(schema) = routine_schema(&func.name) {
+            self.explicit_schemas.push(schema);
+        }
+        if let Some(fn_name) = last_object_ident(&func.name) {
             let lower = fn_name.to_ascii_lowercase();
             if is_dangerous_function(&lower) {
                 return ControlFlow::Break(DbgateError::BlockedDangerousFunction {
@@ -241,6 +256,26 @@ fn ensure_body_is_not_dml(body: &SetExpr) -> Result<()> {
             })
         }
     }
+}
+
+fn table_command_ref(table: &Table) -> Option<TableRef> {
+    let Table {
+        table_name,
+        schema_name,
+    } = table;
+    let table_name = table_name.as_ref()?;
+    Some(TableRef {
+        schema: schema_name.as_ref().map(|schema| schema.value.clone()),
+        table: table_name.value.clone(),
+    })
+}
+
+/// Schema de uma função qualificada (`sys.ps_thread_stack(...)`).
+fn routine_schema(name: &ObjectName) -> Option<String> {
+    let [.., schema, _] = name.0.as_slice() else {
+        return None;
+    };
+    Some(schema.as_ident()?.value.clone())
 }
 
 fn collect_pending_ctes(query: &Query) -> Vec<PendingCte> {
@@ -344,6 +379,9 @@ fn collect_extra_show_targets(statement: &Statement, inspector: &mut ScopeInspec
             Ok(())
         }
         Statement::ShowVariable { variable } => collect_show_variable_targets(variable, inspector),
+        Statement::ShowProcessList { .. } => Err(DbgateError::BlockedSensitiveSchema {
+            target: "SHOW PROCESSLIST".to_string(),
+        }),
         _ => Ok(()),
     }
 }

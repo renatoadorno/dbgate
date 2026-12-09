@@ -282,6 +282,7 @@ fn blocks_mysql_system_schema_and_show_metadata_bypasses() {
         "SHOW TABLE STATUS FROM mysql",
         "SELECT * FROM `MySQL`.`User` LIMIT 1",
         "SELECT 1 FROM dual WHERE EXISTS (SELECT 1 FROM mysql.user)",
+        "SELECT 1 UNION TABLE mysql.user",
     ] {
         let err = QueryGuard::validate_readonly(sys_sql, &policy, &ctx, None).unwrap_err();
         assert_eq!(
@@ -299,6 +300,7 @@ fn blocks_mysql_system_schema_and_show_metadata_bypasses() {
         "SHOW CREATE TABLE app_secrets",
         "SHOW INDEX FROM app_secrets",
         "SHOW INDEX FROM app.app_secrets",
+        "SELECT id FROM orders UNION TABLE payment_secrets",
     ] {
         let err = QueryGuard::validate_readonly(denied, &policy, &ctx, None).unwrap_err();
         assert_eq!(
@@ -306,6 +308,46 @@ fn blocks_mysql_system_schema_and_show_metadata_bypasses() {
             ErrorCode::BlockedTableAccess,
             "esperado BlockedTableAccess para `{denied}`"
         );
+    }
+}
+
+#[test]
+fn blocks_sources_that_carry_sql_of_other_sessions() {
+    let ctx = ExecutionContext::mcp();
+    let policy = default_policy();
+
+    for sql in [
+        "SHOW PROCESSLIST",
+        "SHOW FULL PROCESSLIST",
+        "SELECT INFO FROM information_schema.PROCESSLIST",
+        "SELECT trx_query FROM INFORMATION_SCHEMA.innodb_trx",
+        "SELECT lock_data FROM information_schema.INNODB_LOCKS",
+        "SELECT SQL_TEXT FROM performance_schema.events_statements_history",
+        "SELECT * FROM PERFORMANCE_SCHEMA.threads",
+        "SELECT current_statement FROM sys.session",
+        "SELECT * FROM `sys`.`x$processlist`",
+        "SELECT sys.ps_thread_stack(1, FALSE)",
+        "SELECT id FROM orders WHERE note IN (SELECT INFO FROM information_schema.PROCESSLIST)",
+        "SELECT 1 UNION TABLE performance_schema.threads",
+        "EXPLAIN SELECT * FROM performance_schema.threads",
+    ] {
+        let err = QueryGuard::validate_readonly(sql, &policy, &ctx, None).unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::BlockedSensitiveSchema,
+            "esperado BlockedSensitiveSchema para `{sql}`: {err}"
+        );
+    }
+
+    for sql in [
+        "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()",
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_NAME = 'orders'",
+        "SELECT app.order_total(id) FROM orders",
+        "SELECT id FROM processlist",
+    ] {
+        if let Err(err) = QueryGuard::validate_readonly(sql, &policy, &ctx, None) {
+            panic!("`{sql}` deveria passar: {err}");
+        }
     }
 }
 

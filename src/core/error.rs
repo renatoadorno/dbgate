@@ -53,7 +53,8 @@ pub enum ErrorCode {
     BlockedFileExport,
     /// Função SQL perigosa ou causadora de negação de serviço.
     BlockedDangerousFunction,
-    /// Acesso direto ao schema de sistema protegido (`mysql.*`).
+    /// Leitura direta de área de sistema: `mysql`, `performance_schema`, `sys` ou o SQL de
+    /// outras sessões.
     BlockedSensitiveSchema,
     /// Acesso à tabela bloqueado por `deny_tables` ou ausente de `allow_tables`.
     BlockedTableAccess,
@@ -318,11 +319,13 @@ pub enum DbgateError {
         function: String,
     },
 
-    /// Bloqueio de acesso ao schema de sistema protegido.
-    #[error("Consulta bloqueada: acesso direto ao schema de sistema \"{schema}\" não é permitido.")]
+    /// Bloqueio de leitura direta de área de sistema.
+    #[error(
+        "Consulta bloqueada: \"{target}\" guarda dados internos do servidor ou de outras sessões e não pode ser lido direto."
+    )]
     BlockedSensitiveSchema {
-        /// Schema bloqueado.
-        schema: String,
+        /// Schema, tabela ou comando de sistema recusado.
+        target: String,
     },
 
     /// Bloqueio por `deny_tables` ou ausência em `allow_tables`.
@@ -650,7 +653,7 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
             Some("Remova funções de atraso, benchmark, trava ou leitura de arquivo do servidor.")
         }
         ErrorCode::BlockedSensitiveSchema => Some(
-            "Consulte apenas schemas de aplicação ou `information_schema`/`performance_schema`/`sys` conforme necessário.",
+            "Processos, travas e consultas lentas saem com o SQL mascarado nas tools `show_process_list`, `get_lock_waits` e `get_slowest_queries` (na CLI, `processlist`, `locks` e `slow-queries`). Do `information_schema`, só as tabelas de catálogo são lidas direto.",
         ),
         ErrorCode::BlockedTableAccess => Some(
             "Verifique tabelas permitidas e bloqueadas da conexão com `dbgate conn show <apelido>`.",

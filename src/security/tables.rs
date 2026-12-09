@@ -1,5 +1,9 @@
-//! Política de acesso a tabelas (`allow_tables`, `deny_tables` e schema `mysql`) compilada uma
+//! Política de acesso a tabelas (`allow_tables`, `deny_tables` e áreas de sistema) compilada uma
 //! vez e reaproveitada pelo guard e pelas ferramentas de inspeção.
+//!
+//! `performance_schema`, `sys` e as tabelas de sessão do `information_schema` trazem o SQL de
+//! outras sessões com os literais. As tools de monitoramento leem essas fontes pelo catálogo,
+//! com o SQL mascarado; a consulta do agente não as lê.
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
@@ -31,10 +35,14 @@ impl TablePolicy {
 
     /// Recusa o schema de sistema protegido.
     pub fn check_schema(&self, schema: &str) -> Result<()> {
-        if self.block_mysql_system_schema && schema.eq_ignore_ascii_case("mysql") {
-            return Err(DbgateError::BlockedSensitiveSchema {
-                schema: "mysql".to_string(),
-            });
+        let schema = schema.to_ascii_lowercase();
+        let blocked = match schema.as_str() {
+            "mysql" => self.block_mysql_system_schema,
+            "performance_schema" | "sys" => true,
+            _ => false,
+        };
+        if blocked {
+            return Err(DbgateError::BlockedSensitiveSchema { target: schema });
         }
         Ok(())
     }
@@ -43,6 +51,7 @@ impl TablePolicy {
     pub fn check(&self, table: &TableRef) -> Result<()> {
         if let Some(schema) = &table.schema {
             self.check_schema(schema)?;
+            check_session_table(schema, &table.table)?;
         }
         let full_name = table.display_name();
         if self.deny.is_match(&table.table) || self.deny.is_match(&full_name) {
@@ -76,6 +85,22 @@ impl TablePolicy {
     pub fn hides_tables(&self) -> bool {
         !self.deny.is_empty() || self.allow.is_some()
     }
+}
+
+/// `INNODB_LOCKS` (5.7) traz em `lock_data` o valor da chave travada.
+fn check_session_table(schema: &str, table: &str) -> Result<()> {
+    const SESSION_TABLES: &[&str] = &["PROCESSLIST", "INNODB_TRX", "INNODB_LOCKS"];
+    if !schema.eq_ignore_ascii_case("information_schema") {
+        return Ok(());
+    }
+    for session_table in SESSION_TABLES {
+        if table.eq_ignore_ascii_case(session_table) {
+            return Err(DbgateError::BlockedSensitiveSchema {
+                target: format!("information_schema.{session_table}"),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {

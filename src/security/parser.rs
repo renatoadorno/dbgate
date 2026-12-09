@@ -265,7 +265,7 @@ fn classify_unparsed_show(words: &[String]) -> Option<DbgateError> {
         let is_scope = words[idx] == "FROM" || words[idx] == "IN";
         if is_scope && idx + 1 < words.len() && words[idx + 1] == "MYSQL" {
             return Some(DbgateError::BlockedSensitiveSchema {
-                schema: "mysql".to_string(),
+                target: "mysql".to_string(),
             });
         }
     }
