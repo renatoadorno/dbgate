@@ -171,12 +171,13 @@ O mesmo binário `dbgate` expõe todas as capacidades através de uma camada de 
 
 ### Comandos principais da CLI
 
-- `dbgate mcp`: inicia o servidor MCP em transporte stdio (com flags opcionais como `--connection <alias>` para travar o MCP em uma única conexão ou `--readonly` para forçar somente leitura global na sessão).
+- `dbgate mcp`: inicia o servidor MCP em transporte stdio (com flags opcionais como `--connection <alias>` para travar o MCP em uma única conexão ou `--readonly` para forçar somente leitura global na sessão; `--readonly` entra na Fase 5, junto com a escrita que ela bloqueia).
 - `dbgate conn <add|import|list|show|test|edit|remove|default>`: gerenciamento completo de conexões no cofre do sistema.
 - `dbgate query <sql> [-c <alias>] [--format <fmt>] [--limit <n>] [--dry-run] [--write]`: executa consultas passando pelo Query Guard e Output Engine.
 - `dbgate explain <sql> [-c <alias>]`: analisa o plano de execução e alertas de custo.
 - `dbgate tables [-c <alias>] [--details] [--filter <pattern>]`: lista tabelas.
-- `dbgate schema <table...> [-c <alias>] [--verbose]`: inspeciona colunas, índices e FKs.
+- `dbgate schema <table...> [-c <alias>] [--verbose]`: inspeciona colunas.
+- `dbgate indexes <table> [-c <alias>]` e `dbgate relations <table> [-c <alias>]`: índices e FKs, separados como `get_table_indexes` e `get_table_relations` no MCP.
 - `dbgate processlist [-c <alias>]`: lista processos ativos.
 - `dbgate locks [-c <alias>]`: mostra bloqueios de locks ativos.
 - `dbgate slow-queries [-c <alias>] [--limit <n>]`: lista queries mais lentas.
@@ -297,13 +298,16 @@ dbgate/
 ### Fase 4 — Segurança avançada `readonly` e observabilidade (marco v1)
 - Implementar preflight automático com `EXPLAIN FORMAT=JSON` (detecção de full table scan e limite de linhas examinadas).
 - Implementar políticas diferenciadas por origem (`cli` vs `mcp`) e ambiente (`dev`/`staging`/`prod`), bloqueando fallback silencioso para `prod`.
+  - Entregue: perfil separado por origem (`profile` na CLI, `mcp_profile` no MCP), preflight por ambiente e recusa de `prod` implícita no MCP. Na v1 os dois perfis só aceitam `readonly`.
 - Implementar trilha de auditoria local em JSONL e subcomando `dbgate audit`.
 - Validar suíte de integração contra MySQL em container Docker -> **entrega da v1 (`readonly`)**.
+  - Entregue: `compose.yaml` e `scripts/live-tests.sh` sobem o MySQL 8.0 com `tests/fixtures/live_seed.sql` e rodam as suítes live.
 
 ### Fase 5 — Escrita controlada e ações ativas (marco v1.1)
 - Habilitar perfil `safe-write` no `Query Guard`: `INSERT` e `UPDATE` (e `DELETE` apenas por opt-in explícito) com validação AST de `WHERE` obrigatório e bloqueio de predicados tautológicos.
 - Implementar proteção de row-cap em transação com `ROLLBACK` automático + modo `dry_run` para estimar linhas afetadas antes de aplicar.
 - Habilitar ações ativas de manutenção (`optimize_table` e `kill_process`) sob perfil `maintenance` explícito, tanto na CLI quanto no MCP (quando autorizado na conexão).
+- Implementar `dbgate mcp --readonly`, que força somente leitura na sessão MCP mesmo em conexão com escrita liberada.
 
 ### Fase 6 — Empacotamento e publicação open source
 - Documentação completa em pt-BR (`README.md`, guia de configuração para clientes MCP, guia de segurança e políticas).
