@@ -29,6 +29,20 @@ pub struct RunQuery {
     pub target: Target,
 }
 
+/// Escrita do perfil `safe-write`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunMutation {
+    /// Um único `INSERT`, `UPDATE` ou `DELETE` de uma tabela só. `UPDATE` e `DELETE` precisam de
+    /// `WHERE` que escolha as linhas, de preferência pela chave primária.
+    pub sql: String,
+    /// `true` executa e desfaz: devolve quantas linhas mudariam, sem gravar.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Apelido da conexão (veja `list_connections`). Omitido, usa a conexão padrão.
+    #[serde(default)]
+    pub connection: Option<String>,
+}
+
 /// Consulta a analisar com `EXPLAIN`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExplainQuery {

@@ -192,7 +192,7 @@ impl QueryGuard {
         output: &OutputPolicy,
         ctx: &ExecutionContext,
     ) -> Result<MutationDecision> {
-        let profile = security.effective_profile(ctx.source);
+        let profile = security.profile_for(ctx);
         if profile != SecurityProfile::SafeWrite {
             return Err(DbgateError::BlockedProfile {
                 operation: "escrita (`INSERT`, `UPDATE`, `DELETE`)".to_string(),
@@ -216,7 +216,7 @@ impl QueryGuard {
         ctx: &ExecutionContext,
         override_limit: Option<u64>,
     ) -> Result<GuardDecision> {
-        ensure_profile_reads(policy.effective_profile(ctx.source))?;
+        ensure_profile_reads(policy.profile_for(ctx))?;
 
         let sql = sql.trim();
         let statement = parser::parse_single_statement(sql, policy.max_query_bytes)?;

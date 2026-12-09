@@ -15,6 +15,7 @@ use crate::cli::result_output::{run_json_schema, run_tool, sweep_cache};
 use crate::core::context::ExecutionContext;
 use crate::core::error::Result;
 use crate::core::model::{ConnectionAlias, OutputMode};
+use crate::mcp::McpMode;
 use crate::modules::{Gateway, ToolRequest};
 use crate::output::spill::ResultCache;
 use crate::secrets::ConnectionRepository;
@@ -190,9 +191,14 @@ async fn run_mcp(args: tools::McpArgs) -> Result<()> {
         Some(raw) => Some(ConnectionAlias::parse(raw)?),
         None => None,
     };
+    let mode = if args.readonly {
+        McpMode::Readonly
+    } else {
+        McpMode::Standard
+    };
     let gateway = keyring_gateway()?;
     sweep_cache(gateway.cache());
-    crate::mcp::serve(gateway, locked).await
+    crate::mcp::serve(gateway, locked, mode).await
 }
 
 /// Sem trilha (diretório inacessível), a operação segue e o motivo vai ao stderr.

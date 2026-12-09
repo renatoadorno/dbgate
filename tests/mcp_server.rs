@@ -6,9 +6,10 @@ mod support;
 use std::time::Duration;
 
 use dbgate::core::model::{
-    ConnectionAlias, ConnectionConfig, DefaultAssignment, Environment, ProdDefaultPolicy,
+    ConnectionAlias, ConnectionConfig, DatabaseName, DefaultAssignment, Environment,
+    ProdDefaultPolicy, SecurityProfile,
 };
-use dbgate::mcp::DbgateServer;
+use dbgate::mcp::{DbgateServer, McpMode};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
 use support::{Endpoint, TestGateway, config, gateway_with};
@@ -39,9 +40,13 @@ impl ToolReply {
 
 impl McpClient {
     async fn start(test: TestGateway, locked: Option<&str>) -> Self {
+        Self::start_in(test, locked, McpMode::Standard).await
+    }
+
+    async fn start_in(test: TestGateway, locked: Option<&str>, mode: McpMode) -> Self {
         let TestGateway { gateway, _dir } = test;
         let locked = locked.map(|alias| ConnectionAlias::parse(alias).expect("apelido válido"));
-        let server = DbgateServer::new(gateway, locked);
+        let server = DbgateServer::new(gateway, locked, mode);
         let (client_side, server_side) = tokio::io::duplex(1 << 20);
         tokio::spawn(async move {
             let running = server
@@ -132,61 +137,95 @@ fn offline(alias: &str) -> ConnectionConfig {
     )
 }
 
-#[tokio::test]
-async fn tools_list_exposes_every_readonly_tool_with_its_parameters() {
-    let mut client = McpClient::start(gateway_with(Vec::new()), None).await;
+const READ_TOOLS: [&str; 19] = [
+    "count_table_records",
+    "explain_query",
+    "find_fragmented_tables",
+    "find_redundant_indexes",
+    "find_unused_indexes",
+    "generate_table_json_schema",
+    "get_database_summary",
+    "get_lock_waits",
+    "get_slowest_queries",
+    "get_table_indexes",
+    "get_table_relations",
+    "get_table_schema",
+    "get_tables_schema",
+    "list_connections",
+    "list_table_details",
+    "list_tables",
+    "read_result_chunk",
+    "run_query",
+    "show_process_list",
+];
 
+const WRITE_TOOLS: [&str; 1] = ["run_mutation"];
+
+async fn list_tools(client: &mut McpClient) -> Vec<Value> {
     let listed = client.request("tools/list", json!({})).await;
     let Some(tools) = listed["result"]["tools"].as_array() else {
         panic!("tools/list sem `tools`: {listed}");
     };
+    tools.clone()
+}
 
+/// Nomes em ordem, conferindo que cada tool se declara pelo que faz.
+fn tool_names(tools: &[Value]) -> Vec<String> {
     let mut names = Vec::new();
     for tool in tools {
         let name = tool["name"].as_str().expect("nome da tool");
+        let writes = WRITE_TOOLS.contains(&name);
         assert_eq!(
             tool["annotations"]["readOnlyHint"],
-            json!(true),
-            "{name} deveria se declarar somente leitura"
+            json!(!writes),
+            "{name}: `readOnlyHint` errado"
         );
+        if writes {
+            assert_eq!(
+                tool["annotations"]["destructiveHint"],
+                json!(true),
+                "{name}"
+            );
+        }
         assert!(
             tool["description"].as_str().is_some_and(|d| d.len() > 20),
             "{name} sem descrição"
         );
-        names.push(name);
+        names.push(name.to_string());
     }
     names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            "count_table_records",
-            "explain_query",
-            "find_fragmented_tables",
-            "find_redundant_indexes",
-            "find_unused_indexes",
-            "generate_table_json_schema",
-            "get_database_summary",
-            "get_lock_waits",
-            "get_slowest_queries",
-            "get_table_indexes",
-            "get_table_relations",
-            "get_table_schema",
-            "get_tables_schema",
-            "list_connections",
-            "list_table_details",
-            "list_tables",
-            "read_result_chunk",
-            "run_query",
-            "show_process_list",
-        ]
-    );
+    names
+}
 
-    let mut run_query = &Value::Null;
+fn input_schema<'t>(tools: &'t [Value], name: &str) -> &'t Value {
     for tool in tools {
-        if tool["name"] == json!("run_query") {
-            run_query = &tool["inputSchema"];
+        if tool["name"] == json!(name) {
+            return &tool["inputSchema"];
         }
     }
+    panic!("tool {name} fora da lista");
+}
+
+#[tokio::test]
+async fn tools_list_exposes_every_tool_with_its_parameters() {
+    let mut client = McpClient::start(gateway_with(Vec::new()), None).await;
+
+    let tools = list_tools(&mut client).await;
+
+    let mut expected: Vec<&str> = READ_TOOLS.iter().chain(&WRITE_TOOLS).copied().collect();
+    expected.sort_unstable();
+    assert_eq!(tool_names(&tools), expected);
+
+    let run_mutation = input_schema(&tools, "run_mutation");
+    assert_eq!(run_mutation["required"], json!(["sql"]));
+    for field in ["sql", "dry_run", "connection"] {
+        assert!(
+            run_mutation["properties"].get(field).is_some(),
+            "`run_mutation` sem o parâmetro {field}: {run_mutation}"
+        );
+    }
+
+    let run_query = input_schema(&tools, "run_query");
     assert_eq!(run_query["required"], json!(["sql"]));
     for field in ["sql", "limit", "connection", "format"] {
         assert!(
@@ -197,6 +236,56 @@ async fn tools_list_exposes_every_readonly_tool_with_its_parameters() {
     assert!(
         run_query.to_string().contains("\"compact\""),
         "o formato deveria listar `compact`: {run_query}"
+    );
+}
+
+#[tokio::test]
+async fn readonly_session_hides_write_tools_and_reports_readonly_profiles() {
+    let mut writer = offline("writer");
+    writer.security.mcp_profile = SecurityProfile::SafeWrite;
+    let mut client = McpClient::start_in(gateway_with(vec![writer]), None, McpMode::Readonly).await;
+
+    let tools = list_tools(&mut client).await;
+    let listing = client.call("list_connections", json!({})).await;
+    let hidden = client
+        .request(
+            "tools/call",
+            json!({"name": "run_mutation", "arguments": {"sql": "UPDATE t SET a = 1 WHERE id = 1"}}),
+        )
+        .await;
+
+    assert_eq!(tool_names(&tools), READ_TOOLS);
+    assert_eq!(
+        listing.json()["connections"][0]["mcp_profile"],
+        json!("readonly")
+    );
+    assert!(
+        hidden.get("error").is_some() || hidden["result"]["isError"] == json!(true),
+        "tool escondida não pode executar: {hidden}"
+    );
+}
+
+#[tokio::test]
+async fn mutation_needs_the_safe_write_profile_for_the_agent() {
+    let mut cli_only = offline("cli-writer");
+    cli_only.security.profile = SecurityProfile::SafeWrite;
+    let mut client = McpClient::start(gateway_with(vec![cli_only]), None).await;
+
+    let refused = client
+        .call(
+            "run_mutation",
+            json!({"sql": "UPDATE orders SET status = 'paid' WHERE id = 1"}),
+        )
+        .await;
+
+    assert!(refused.is_error);
+    let envelope = refused.json();
+    assert_eq!(envelope["code"], json!("BLOCKED_PROFILE"));
+    assert!(
+        envelope["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("--mcp-profile safe-write")),
+        "{envelope}"
     );
 }
 
@@ -366,4 +455,57 @@ async fn queries_flow_through_guard_output_engine_and_chunks() {
         json!("boolean")
     );
     assert_eq!(report["samples"]["returned_rows"], json!(1));
+}
+
+/// Banco `app_write` do seed: o mesmo dos testes de `write_live`, numa tabela só de inserção.
+#[tokio::test]
+#[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
+async fn agent_writes_through_run_mutation_with_dry_run_first() {
+    let mut writer = config(
+        "writer",
+        Endpoint::live("DBGATE_LIVE_RW_USER", "DBGATE_LIVE_RW_PASSWORD"),
+    );
+    writer.database = DatabaseName::parse("app_write").expect("banco válido");
+    writer.security.mcp_profile = SecurityProfile::SafeWrite;
+    let mut client = McpClient::start(gateway_with(vec![writer]), None).await;
+
+    let inserted = client
+        .call(
+            "run_mutation",
+            json!({"sql": "INSERT INTO inserts (label) VALUES ('via-mcp')"}),
+        )
+        .await;
+    let simulated = client
+        .call(
+            "run_mutation",
+            json!({
+                "sql": "UPDATE inserts SET label = 'renamed' WHERE label = 'via-mcp'",
+                "dry_run": true
+            }),
+        )
+        .await;
+    let renamed = client
+        .call(
+            "run_query",
+            json!({"sql": "SELECT COUNT(*) AS n FROM inserts WHERE label = 'renamed'", "format": "json"}),
+        )
+        .await;
+
+    assert!(!inserted.is_error, "{}", inserted.text);
+    let insert = inserted.json();
+    assert_eq!(insert["operation"], json!("insert"));
+    assert_eq!(insert["affected_rows"], json!(1));
+    assert_eq!(insert["committed"], json!(true));
+    assert!(insert["last_insert_id"].as_u64().is_some_and(|id| id > 0));
+
+    assert!(!simulated.is_error, "{}", simulated.text);
+    let dry = simulated.json();
+    assert_eq!(dry["dry_run"], json!(true));
+    assert_eq!(dry["committed"], json!(false));
+    assert!(dry["affected_rows"].as_u64().is_some_and(|rows| rows >= 1));
+    assert!(
+        renamed.text.contains("\"n\":0") || renamed.text.contains("\"n\": 0"),
+        "a simulação não pode gravar: {}",
+        renamed.text
+    );
 }

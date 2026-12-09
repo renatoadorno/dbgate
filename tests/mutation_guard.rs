@@ -67,6 +67,31 @@ fn only_the_safe_write_profile_of_the_origin_writes() {
 }
 
 #[test]
+fn readonly_session_overrides_a_safe_write_profile() {
+    let output = OutputPolicy::default();
+    let readonly = ExecutionContext::mcp_readonly();
+
+    let write = QueryGuard::validate_mutation(
+        "UPDATE orders SET status = 'paid' WHERE id = 7",
+        &safe_write(),
+        &output,
+        &readonly,
+    )
+    .unwrap_err();
+    let read = QueryGuard::validate_with_redaction(
+        "SELECT id FROM orders",
+        &safe_write(),
+        &output,
+        &readonly,
+        None,
+    );
+
+    assert_eq!(write.code(), ErrorCode::BlockedProfile);
+    assert!(write.to_string().contains("readonly"), "{write}");
+    read.expect("a sessão travada continua lendo");
+}
+
+#[test]
 fn profile_is_checked_before_the_sql_is_read() {
     let policy = SecurityPolicy::default_readonly();
     assert_code("isto não é SQL", &policy, ErrorCode::BlockedProfile);

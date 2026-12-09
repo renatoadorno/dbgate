@@ -185,6 +185,10 @@ pub struct McpArgs {
     /// Trava a sessão nesta conexão: as tools recusam qualquer outro apelido.
     #[arg(short = 'c', long)]
     pub connection: Option<String>,
+
+    /// Só leitura: esconde as tools de escrita e ignora o perfil MCP das conexões.
+    #[arg(long)]
+    pub readonly: bool,
 }
 
 /// Argumentos de `dbgate json-schema`.

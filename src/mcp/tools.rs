@@ -1,4 +1,5 @@
-//! Tools MCP de leitura: cada uma vira um [`ToolRequest`] do Gateway e sai pelo Output Engine.
+//! Tools MCP: as de leitura viram um [`ToolRequest`] do Gateway e saem pelo Output Engine; as de
+//! escrita (`WRITE_TOOLS`) dependem do perfil MCP da conexão e somem com `dbgate mcp --readonly`.
 
 use std::sync::Arc;
 
@@ -10,17 +11,33 @@ use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use crate::core::context::ExecutionContext;
 // `error::Result` qualificado: o código gerado por `#[tool_handler]` usa `Result` do prelude.
 use crate::core::error::{self, DbgateError};
-use crate::core::model::{ConnectionAlias, ConnectionListing, HostDisplay, OutputFormat};
+use crate::core::model::{
+    ConnectionAlias, ConnectionListing, ConnectionSummary, HostDisplay, OutputFormat,
+    SecurityProfile,
+};
+use crate::db::mysql::MutationMode;
 use crate::mcp::params::{
     CountRecords, ExplainQuery, GenerateJsonSchema, ListTableDetails, ListTables, ProcessList,
-    ReadChunk, RunQuery, SlowestQueries, Table, TableSchema, TablesSchema, Target,
+    ReadChunk, RunMutation, RunQuery, SlowestQueries, Table, TableSchema, TablesSchema, Target,
 };
 use crate::modules::{Gateway, TableListing, ToolRequest};
 use crate::output::format::{ColorChoice, render};
 use crate::output::{ChunkRequest, ResultEnvelope, read_chunk};
 use crate::secrets::SecretStore;
 
-/// Servidor MCP somente leitura sobre o [`Gateway`] compartilhado com a CLI.
+/// Tools que mudam o banco; `dbgate mcp --readonly` as tira da lista.
+const WRITE_TOOLS: [&str; 1] = ["run_mutation"];
+
+/// O que a sessão MCP pode fazer além de ler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpMode {
+    /// As tools de escrita aparecem, e cada chamada segue o perfil MCP da conexão.
+    Standard,
+    /// Só leitura, qualquer que seja o perfil MCP das conexões (`dbgate mcp --readonly`).
+    Readonly,
+}
+
+/// Servidor MCP sobre o [`Gateway`] compartilhado com a CLI.
 pub struct DbgateServer<S: SecretStore + 'static> {
     state: Arc<ServerState<S>>,
     tool_router: ToolRouter<Self>,
@@ -29,6 +46,7 @@ pub struct DbgateServer<S: SecretStore + 'static> {
 struct ServerState<S: SecretStore> {
     gateway: Gateway<S>,
     locked: Option<ConnectionAlias>,
+    mode: McpMode,
 }
 
 impl<S: SecretStore + 'static> Clone for DbgateServer<S> {
@@ -42,10 +60,29 @@ impl<S: SecretStore + 'static> Clone for DbgateServer<S> {
 
 impl<S: SecretStore + 'static> DbgateServer<S> {
     /// `locked` trava a sessão numa conexão: as tools recusam qualquer outro apelido.
-    pub fn new(gateway: Gateway<S>, locked: Option<ConnectionAlias>) -> Self {
+    pub fn new(gateway: Gateway<S>, locked: Option<ConnectionAlias>, mode: McpMode) -> Self {
+        let mut tool_router = Self::tool_router();
+        if mode == McpMode::Readonly {
+            for name in WRITE_TOOLS {
+                tool_router.remove_route(name);
+            }
+        }
         Self {
-            state: Arc::new(ServerState { gateway, locked }),
-            tool_router: Self::tool_router(),
+            state: Arc::new(ServerState {
+                gateway,
+                locked,
+                mode,
+            }),
+            tool_router,
+        }
+    }
+
+    /// A trava de leitura vai também no contexto, para o Gateway recusar escrita mesmo que uma
+    /// tool de escrita escape da lista.
+    fn context(&self) -> ExecutionContext {
+        match self.state.mode {
+            McpMode::Standard => ExecutionContext::mcp(),
+            McpMode::Readonly => ExecutionContext::mcp_readonly(),
         }
     }
 
@@ -85,7 +122,7 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
         let delivered = self
             .state
             .gateway
-            .run(&ExecutionContext::mcp(), alias.as_ref(), &request)
+            .run(&self.context(), alias.as_ref(), &request)
             .await?;
         render_text(
             &delivered.envelope,
@@ -102,7 +139,26 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
             Some(locked) => only_locked(listing, locked),
             None => listing,
         };
+        let listing = match self.state.mode {
+            McpMode::Standard => listing,
+            McpMode::Readonly => readonly_profiles(listing),
+        };
         to_json(&listing)
+    }
+
+    async fn mutation_text(&self, params: RunMutation) -> error::Result<String> {
+        let alias = self.connection(params.connection)?;
+        let mode = if params.dry_run {
+            MutationMode::DryRun
+        } else {
+            MutationMode::Apply
+        };
+        let report = self
+            .state
+            .gateway
+            .mutate(&self.context(), alias.as_ref(), &params.sql, mode)
+            .await?;
+        to_json(&report)
     }
 
     fn read_chunk_text(&self, params: ReadChunk) -> error::Result<String> {
@@ -132,7 +188,7 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
             .state
             .gateway
             .json_schema(
-                &ExecutionContext::mcp(),
+                &self.context(),
                 alias.as_ref(),
                 &params.table,
                 params.samples.unwrap_or(DEFAULT_SAMPLES),
@@ -374,18 +430,40 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
         self.sweep();
         respond(outcome)
     }
+
+    #[tool(
+        description = "Executa um `INSERT`, `UPDATE` ou `DELETE` de uma tabela só, numa transação com teto de linhas afetadas (`max_affected_rows`): acima dele, a escrita é desfeita e nada fica gravado. Só funciona na conexão com perfil MCP `safe-write`, que só um humano libera pela CLI; `DELETE` exige também `allow_delete`. `UPDATE` e `DELETE` precisam de `WHERE` que escolha as linhas. Use `dry_run: true` antes para contar as linhas sem gravar.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn run_mutation(&self, Parameters(params): Parameters<RunMutation>) -> CallToolResult {
+        respond(self.mutation_text(params).await)
+    }
 }
 
-#[tool_handler]
+// Sem `router`, a macro monta um router novo por chamada e ignora as rotas tiradas pelo modo.
+#[tool_handler(router = self.tool_router)]
 impl<S: SecretStore + 'static> ServerHandler for DbgateServer<S> {
     fn get_info(&self) -> ServerConfig {
-        const INSTRUCTIONS: &str = "Gateway somente leitura para MySQL. Comece por `list_connections` e `list_tables`. \
-            Toda tool aceita `connection` (omitida, usa a conexão padrão) e `format` (padrão `compact`). \
+        const COMMON: &str = "Comece por `list_connections` e `list_tables`. \
+            Toda tool aceita `connection` (omitida, usa a conexão padrão); as de leitura aceitam `format` (padrão `compact`). \
             O SQL passa pelo Query Guard e as respostas pelo Output Engine: valores sensíveis chegam mascarados \
             e resultado grande traz `result_id` para `read_result_chunk`. Erros trazem `code` e `hint` dizendo como reformular.";
+        let instructions = match self.state.mode {
+            McpMode::Standard => format!(
+                "Gateway para MySQL: leitura em toda conexão; escrita (`run_mutation`) só onde o `mcp_profile` de `list_connections` é `safe-write`. {COMMON}"
+            ),
+            McpMode::Readonly => {
+                format!("Gateway somente leitura para MySQL: esta sessão não escreve. {COMMON}")
+            }
+        };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("dbgate", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(instructions)
     }
 }
 
@@ -438,6 +516,21 @@ fn only_locked(listing: ConnectionListing, locked: &ConnectionAlias) -> Connecti
     ConnectionListing {
         connections,
         unreadable,
+    }
+}
+
+/// Na sessão `--readonly`, o agente vê o perfil que vale para ele, não o configurado.
+fn readonly_profiles(listing: ConnectionListing) -> ConnectionListing {
+    let mut connections = Vec::with_capacity(listing.connections.len());
+    for summary in listing.connections {
+        connections.push(ConnectionSummary {
+            mcp_profile: SecurityProfile::Readonly,
+            ..summary
+        });
+    }
+    ConnectionListing {
+        connections,
+        ..listing
     }
 }
 

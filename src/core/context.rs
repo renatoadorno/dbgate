@@ -20,6 +20,8 @@ pub struct ExecutionContext {
     pub request_id: Uuid,
     /// Origem da invocação (CLI ou MCP).
     pub source: ExecutionSource,
+    /// Sessão travada em leitura (`dbgate mcp --readonly`): todo perfil vale como `readonly`.
+    pub readonly: bool,
 }
 
 impl ExecutionContext {
@@ -28,6 +30,7 @@ impl ExecutionContext {
         Self {
             request_id: Uuid::new_v4(),
             source: ExecutionSource::Cli,
+            readonly: false,
         }
     }
 
@@ -36,6 +39,15 @@ impl ExecutionContext {
         Self {
             request_id: Uuid::new_v4(),
             source: ExecutionSource::Mcp,
+            readonly: false,
+        }
+    }
+
+    /// Cria contexto para o servidor MCP travado em leitura.
+    pub fn mcp_readonly() -> Self {
+        Self {
+            readonly: true,
+            ..Self::mcp()
         }
     }
 }

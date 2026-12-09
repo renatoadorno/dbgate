@@ -11,7 +11,7 @@ use crate::core::constants::{
     DEFAULT_MAX_INLINE_ROWS, DEFAULT_MAX_PAYLOAD_BYTES, DEFAULT_MAX_QUERY_BYTES, DEFAULT_MAX_ROWS,
     DEFAULT_MYSQL_CHARSET, DEFAULT_QUERY_TIMEOUT_MS,
 };
-use crate::core::context::ExecutionSource;
+use crate::core::context::{ExecutionContext, ExecutionSource};
 pub use crate::core::types::{
     ConnectionAlias, DatabaseName, DbUser, DefaultAssignment, DefaultStatus, DriverKind,
     Environment, Host, HostDisplay, OutputFormat, OutputMode, PreflightAction, PreflightMode,
@@ -123,12 +123,20 @@ impl SecurityPolicy {
         }
     }
 
-    /// Retorna o perfil efetivo considerando a origem da execução.
+    /// Retorna o perfil configurado para a origem da execução.
     pub fn effective_profile(&self, source: ExecutionSource) -> SecurityProfile {
         match source {
             ExecutionSource::Cli => self.profile,
             ExecutionSource::Mcp => self.mcp_profile,
         }
+    }
+
+    /// Perfil que vale na execução: o da origem, ou `readonly` numa sessão travada em leitura.
+    pub fn profile_for(&self, ctx: &ExecutionContext) -> SecurityProfile {
+        if ctx.readonly {
+            return SecurityProfile::Readonly;
+        }
+        self.effective_profile(ctx.source)
     }
 }
 

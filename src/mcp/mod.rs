@@ -3,7 +3,7 @@
 pub mod params;
 mod tools;
 
-pub use tools::DbgateServer;
+pub use tools::{DbgateServer, McpMode};
 
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
@@ -17,6 +17,7 @@ use crate::secrets::SecretStore;
 pub async fn serve<S: SecretStore + 'static>(
     gateway: Gateway<S>,
     locked: Option<ConnectionAlias>,
+    mode: McpMode,
 ) -> Result<()> {
     // Apelido travado inexistente falha agora, não na primeira chamada do agente.
     if let Some(alias) = &locked {
@@ -24,7 +25,7 @@ pub async fn serve<S: SecretStore + 'static>(
         gateway.repository().get(alias)?;
     }
 
-    let server = DbgateServer::new(gateway, locked);
+    let server = DbgateServer::new(gateway, locked, mode);
     let running = server.clone().serve(stdio()).await.map_err(mcp_error)?;
     let outcome = running.waiting().await;
     server.close().await;
