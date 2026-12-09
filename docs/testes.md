@@ -1,0 +1,44 @@
+# Testes
+
+## Sem banco
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+Cobrem o Query Guard, o Output Engine, o cofre (em memória), a CLI e o servidor MCP.
+
+## Contra MySQL real
+
+As suítes `tools_live`, `mcp_server` e `mysql_live` têm testes marcados com `#[ignore]` que precisam de um MySQL 8.0 com `tests/fixtures/live_seed.sql` aplicado. O `compose.yaml` da raiz sobe esse banco, e o script cuida de tudo:
+
+```sh
+scripts/live-tests.sh
+```
+
+O script sobe o container, espera o MySQL aceitar conexão TCP, exporta as variáveis `DBGATE_LIVE_*` e roda as três suítes com `--ignored`.
+
+- `--fresh` apaga o banco antes, para o seed ser aplicado de novo.
+- `--down` só derruba o container e apaga o banco.
+- Argumentos a mais vão para o `cargo test`, como o nome de um teste: `scripts/live-tests.sh explain_shows_only_the_traditional_plan`.
+- A porta padrão é `33306`, só no loopback. `DBGATE_LIVE_PORT=43306 scripts/live-tests.sh` troca a porta.
+
+Requer Docker com Compose. Na primeira execução o Docker baixa a imagem `mysql:8.0`, e o script baixa o [shkit](https://github.com/renatoadorno/shkit), a lib de bash que ele usa.
+
+O seed cria o banco `app` e três usuários:
+
+- `ro`: só `SELECT`. É o usuário da maioria dos testes.
+- `ops`: `SELECT`, `SHOW VIEW`, `PROCESS` e leitura de `performance_schema` e `sys`, para os testes de monitoramento.
+- `rw`: `SELECT` e `UPDATE`, só para segurar uma trava nos testes de espera por lock.
+
+Para rodar sem o script, suba o banco com `docker compose up --detach --wait` e exporte:
+
+```sh
+export DBGATE_LIVE_HOST=127.0.0.1 DBGATE_LIVE_PORT=33306 DBGATE_LIVE_DATABASE=app
+export DBGATE_LIVE_USER=ro DBGATE_LIVE_PASSWORD=ro-live-pass
+export DBGATE_LIVE_OPS_USER=ops DBGATE_LIVE_OPS_PASSWORD=ops-live-pass
+export DBGATE_LIVE_RW_USER=rw DBGATE_LIVE_RW_PASSWORD=rw-live-pass
+cargo test --test tools_live --test mcp_server --test mysql_live -- --ignored
+```

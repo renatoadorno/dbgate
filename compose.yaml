@@ -1,0 +1,22 @@
+# MySQL descartável das suítes live (`scripts/live-tests.sh`). Senhas fixas de teste e porta só
+# no loopback: não serve para nada além dos testes.
+name: dbgate-live
+
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: root-live-pass
+      MYSQL_DATABASE: app
+    ports:
+      - "127.0.0.1:${DBGATE_LIVE_PORT:-33306}:3306"
+    volumes:
+      - ./tests/fixtures/live_seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck:
+      # `127.0.0.1` força TCP. Com `localhost` o cliente usa o socket e aprova o servidor
+      # temporário que aplica o seed, que não escuta na porta.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 60s

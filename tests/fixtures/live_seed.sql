@@ -60,12 +60,14 @@ INSERT INTO app.vault_secrets VALUES (1, 1, 'nunca-aparece');
 
 -- `fiscal` cobre o tipo YEAR. A exclusão em massa deixa espaço livre (`DATA_FREE`) para o
 -- diagnóstico de fragmentação, numa tabela permitida e numa negada; o `ANALYZE` renova o
--- cache de estatísticas do 8.0.
+-- cache de estatísticas do 8.0. Ele roda antes do purge, e a amostra padrão de 20 páginas cai
+-- quase toda em linhas apagadas e estima perto de 0: o preflight dos testes deixaria passar.
+-- `STATS_SAMPLE_PAGES` acima das ~300 páginas da tabela faz o `ANALYZE` contar a tabela inteira.
 CREATE TABLE app.audit_log (
     id INT PRIMARY KEY,
     fiscal YEAR NOT NULL DEFAULT 2026,
     pad CHAR(255) NOT NULL DEFAULT ''
-);
+) STATS_SAMPLE_PAGES = 1000;
 CREATE TABLE app.audit_secrets LIKE app.audit_log;
 INSERT INTO app.audit_log (id)
 SELECT a.n + 10 * b.n + 100 * c.n + 1000 * d.n

@@ -13,7 +13,7 @@ use tempfile::TempDir;
 /// Variável obrigatória dos testes contra MySQL real.
 pub fn env(name: &str) -> String {
     let Ok(value) = std::env::var(name) else {
-        panic!("defina {name} para rodar os testes contra MySQL real");
+        panic!("defina {name} ou rode scripts/live-tests.sh, que sobe o MySQL de teste");
     };
     value
 }

@@ -53,6 +53,7 @@ O binário vai para `~/.cargo/bin/dbgate`.
 - [CLI](docs/cli.md): comandos de leitura, formatos de saída, resultados grandes, trilha de auditoria e erros.
 - [MCP](docs/mcp.md): configuração no cliente, as 19 tools e o fluxo recomendado para o agente.
 - [Segurança](docs/seguranca.md): o que o Query Guard aceita e bloqueia, preflight, redação, trilha de auditoria e limites conhecidos.
+- [Testes](docs/testes.md): suíte sem banco e suítes contra o MySQL de teste em Docker.
 
 ## Licença
 
