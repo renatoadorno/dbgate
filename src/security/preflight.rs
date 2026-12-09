@@ -9,12 +9,6 @@ use serde_json::{Map, Value};
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::PreflightAction;
 
-/// Varredura completa a partir deste tamanho ganha alerta mesmo dentro do teto.
-const LARGE_SCAN_ROWS: f64 = 10_000.0;
-
-/// Tabelas citadas no erro de bloqueio, das que mais pesam.
-const HOTSPOTS_IN_ERROR: usize = 3;
-
 /// Estimativa do plano e os alertas que ele rende.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanReport {
@@ -40,15 +34,16 @@ pub fn analyze_plan(plan: &Value, row_cap: Option<u64>) -> Option<PlanReport> {
         _ => full,
     };
 
-    let mut hotspots = walk.tables;
-    hotspots.sort_by(|left, right| right.1.total_cmp(&left.1));
+    let mut tables = walk.tables;
+    tables.sort_by(|left, right| right.1.total_cmp(&left.1));
+    let mut hotspots = Vec::with_capacity(tables.len());
+    for (name, rows) in tables {
+        hotspots.push((name, to_rows(rows)));
+    }
     Some(PlanReport {
         examined_rows: to_rows(estimate),
         warnings: walk.warnings,
-        hotspots: hotspots
-            .into_iter()
-            .map(|(name, rows)| (name, to_rows(rows)))
-            .collect(),
+        hotspots,
     })
 }
 
@@ -80,6 +75,7 @@ pub fn judge(
 }
 
 fn describe_hotspots(hotspots: &[(String, u64)]) -> String {
+    const HOTSPOTS_IN_ERROR: usize = 3;
     let mut parts = Vec::new();
     for (name, rows) in hotspots.iter().take(HOTSPOTS_IN_ERROR) {
         parts.push(format!("`{name}` ~{rows}"));
@@ -158,6 +154,8 @@ impl PlanWalk {
         joined: bool,
         multiplier: f64,
     ) -> f64 {
+        /// Varredura completa a partir deste tamanho ganha alerta mesmo dentro do teto.
+        const LARGE_SCAN_ROWS: f64 = 10_000.0;
         let per_scan = number(table, "rows_examined_per_scan")
             .or_else(|| number(table, "rows"))
             .unwrap_or(0.0);
@@ -174,8 +172,8 @@ impl PlanWalk {
         };
 
         let name = text(table, "table_name").unwrap_or("?").to_string();
-        let access = text(table, "access_type").unwrap_or_default();
-        if access == "ALL" && per_scan >= LARGE_SCAN_ROWS {
+        let access = Access::parse(text(table, "access_type").unwrap_or_default());
+        if access == Access::FullTable && per_scan >= LARGE_SCAN_ROWS {
             self.warnings.push(format!(
                 "Preflight: leitura completa (full table scan) em `{name}` (~{} linhas): considere um índice no filtro.",
                 to_rows(per_scan)
@@ -223,8 +221,32 @@ fn stops_streaming(node: &Map<String, Value>) -> bool {
     flag("using_filesort") || flag("using_temporary_table")
 }
 
-fn is_cartesian(table: &Map<String, Value>, access: &str) -> bool {
-    let scans_everything = access == "ALL" || access == "index";
+/// `access_type` do plano, reduzido ao que o preflight distingue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// `ALL`: lê a tabela inteira.
+    FullTable,
+    /// `index`: lê o índice inteiro.
+    FullIndex,
+    /// Busca por chave, intervalo ou constante (`ref`, `range`, `const`...).
+    Lookup,
+}
+
+impl Access {
+    fn parse(access_type: &str) -> Self {
+        match access_type {
+            "ALL" => Self::FullTable,
+            "index" => Self::FullIndex,
+            _ => Self::Lookup,
+        }
+    }
+}
+
+fn is_cartesian(table: &Map<String, Value>, access: Access) -> bool {
+    let scans_everything = match access {
+        Access::FullTable | Access::FullIndex => true,
+        Access::Lookup => false,
+    };
     scans_everything && !table.contains_key("attached_condition") && !table.contains_key("ref")
 }
 

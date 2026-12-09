@@ -386,7 +386,11 @@ impl Scanner<'_, '_> {
     }
 
     fn returns_value(&self) -> bool {
-        matches!(self.mode, Mode::Value(_)) && self.exempt_depth == 0
+        let value_mode = match self.mode {
+            Mode::Value(_) => true,
+            Mode::Filter => false,
+        };
+        value_mode && self.exempt_depth == 0
     }
 
     fn check(&self, column: &str) -> ControlFlow<DbgateError> {

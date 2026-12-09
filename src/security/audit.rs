@@ -20,7 +20,6 @@ use crate::security::literals::mask_literals;
 
 const LOG_FILE: &str = "audit.jsonl";
 const ROTATED_FILE: &str = "audit.jsonl.1";
-const LOCK_FILE: &str = "audit.lock";
 
 /// Operação registrada, com o nome da tool MCP equivalente.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,31 +61,6 @@ pub enum AuditOperation {
     FindRedundantIndexes,
 }
 
-impl AuditOperation {
-    /// Nome da tool MCP, o mesmo gravado na trilha.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::RunQuery => "run_query",
-            Self::ExplainQuery => "explain_query",
-            Self::ListTables => "list_tables",
-            Self::ListTableDetails => "list_table_details",
-            Self::GetTableSchema => "get_table_schema",
-            Self::GetTablesSchema => "get_tables_schema",
-            Self::GetTableIndexes => "get_table_indexes",
-            Self::GetTableRelations => "get_table_relations",
-            Self::GetDatabaseSummary => "get_database_summary",
-            Self::CountTableRecords => "count_table_records",
-            Self::GenerateTableJsonSchema => "generate_table_json_schema",
-            Self::ShowProcessList => "show_process_list",
-            Self::GetLockWaits => "get_lock_waits",
-            Self::GetSlowestQueries => "get_slowest_queries",
-            Self::FindFragmentedTables => "find_fragmented_tables",
-            Self::FindUnusedIndexes => "find_unused_indexes",
-            Self::FindRedundantIndexes => "find_redundant_indexes",
-        }
-    }
-}
-
 /// Desfecho de uma operação.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -97,17 +71,6 @@ pub enum AuditDecision {
     Deny,
     /// Falhou por outro motivo: banco, rede ou entrada inválida.
     Error,
-}
-
-impl AuditDecision {
-    /// Rótulo gravado na trilha.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Allow => "allow",
-            Self::Deny => "deny",
-            Self::Error => "error",
-        }
-    }
 }
 
 /// O que o pedido trouxe, antes de qualquer acesso ao banco.
@@ -315,6 +278,7 @@ impl AuditLog {
 
     /// Acrescenta uma linha, rotacionando antes se o arquivo passaria do teto.
     pub fn append(&self, record: &AuditRecord) -> Result<()> {
+        const LOCK_FILE: &str = "audit.lock";
         let mut line = serde_json::to_vec(record).map_err(|err| DbgateError::AuditLogError {
             details: err.to_string(),
         })?;

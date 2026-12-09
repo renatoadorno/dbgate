@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
 use sqlx::mysql::{
-    MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlSslMode,
+    MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlPool, MySqlPoolOptions,
+    MySqlSslMode,
 };
 use sqlx::pool::PoolConnection;
 use sqlx::{Connection, Executor, MySql};
@@ -125,7 +126,13 @@ impl MysqlPoolManager {
             CellValue::Json(plan) => Ok(plan.clone()),
             CellValue::String(text) => serde_json::from_str(text)
                 .map_err(|err| plan_error(&format!("plano em JSON ilegível: {err}"))),
-            _ => Err(plan_error(
+            CellValue::Null
+            | CellValue::Bool(_)
+            | CellValue::Int(_)
+            | CellValue::Uint(_)
+            | CellValue::Float(_)
+            | CellValue::Decimal(_)
+            | CellValue::Bytes(_) => Err(plan_error(
                 "o `EXPLAIN` devolveu o plano num tipo inesperado",
             )),
         }
@@ -266,11 +273,15 @@ fn create_readonly_pool(config: &ConnectionConfig, fingerprint: u64) -> ManagedP
                 // Alinha interpretação de `\` e `"` com o scanner do Query Guard (sem ANSI_QUOTES/NO_BACKSLASH_ESCAPES).
                 conn.execute(NORMALIZE_SQL_MODE_QUERY).await?;
                 // Desde o 8.0.32 o `EXPLAIN` sem `FORMAT` segue `explain_format`, e a árvore ou o
-                // JSON citam valores de linhas. Servidor sem a variável recusa o `SET` e já usa
-                // o formato tradicional.
-                let _ = conn
+                // JSON citam valores de linhas. Servidor sem a variável já usa o tradicional.
+                match conn
                     .execute("SET SESSION explain_format = TRADITIONAL")
-                    .await;
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(err) if is_unknown_system_variable(&err) => {}
+                    Err(err) => return Err(err),
+                }
 
                 let result = sqlx::query("SET SESSION max_execution_time = ?")
                     .bind(query_timeout_ms)
@@ -289,6 +300,16 @@ fn create_readonly_pool(config: &ConnectionConfig, fingerprint: u64) -> ManagedP
         max_exec_time_unsupported,
         fingerprint,
     }
+}
+
+fn is_unknown_system_variable(err: &sqlx::Error) -> bool {
+    const ER_UNKNOWN_SYSTEM_VARIABLE: u16 = 1193;
+    let sqlx::Error::Database(db_error) = err else {
+        return false;
+    };
+    db_error
+        .try_downcast_ref::<MySqlDatabaseError>()
+        .is_some_and(|mysql| mysql.number() == ER_UNKNOWN_SYSTEM_VARIABLE)
 }
 
 #[derive(Clone, Copy)]

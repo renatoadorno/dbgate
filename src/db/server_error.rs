@@ -43,8 +43,7 @@ fn withheld(number: Option<u16>, sqlstate: Option<&str>) -> String {
 /// Lista fechada: um código novo só entra depois de conferir que a mensagem dele não
 /// interpola valor de linha.
 fn cites_only_statement_or_catalog(number: u16) -> bool {
-    matches!(
-        number,
+    match number {
         // Conta, privilégio e banco.
         1044 | 1045 | 1046 | 1049 | 1142 | 1143 | 1227
         // Nome de coluna, tabela, alias ou função vindo do SQL.
@@ -54,6 +53,7 @@ fn cites_only_statement_or_catalog(number: u16) -> bool {
         // Collation.
         | 1267 | 1270 | 1271
         // Sessão: leitura apenas, travas, tempo e interrupção.
-        | 1205 | 1213 | 1290 | 1317 | 1792 | 3024
-    )
+        | 1205 | 1213 | 1290 | 1317 | 1792 | 3024 => true,
+        _ => false,
+    }
 }
