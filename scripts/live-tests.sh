@@ -12,7 +12,7 @@ SHKIT="${SHKIT:-${SHKIT_HOME:-$HOME/.local/lib/shkit}/${SHKIT_MIN%%.*}/shkit.sh}
 } || { echo "shkit $SHKIT_MIN: não consegui instalar (https://github.com/renatoadorno/shkit)" >&2; exit 1; }
 shkit::use args log require
 
-args::description "Sobe o MySQL de teste do compose.yaml e roda as suítes live (tools_live, write_live, mcp_server e mysql_live)."
+args::description "Sobe o MySQL de teste do compose.yaml e roda as suítes live (tools_live, write_live, admin_live, mcp_server e mysql_live)."
 args::flag "--fresh" "Apaga o banco de teste antes, para o seed ser aplicado de novo"
 args::flag "--down"  "Só derruba o container e apaga o banco de teste"
 args::rest filtro    "Repassados ao cargo test depois de --ignored (ex.: o nome de um teste)"
@@ -45,4 +45,4 @@ fi
 log::info "subindo o MySQL de teste em 127.0.0.1:$DBGATE_LIVE_PORT"
 docker compose up --detach --wait
 
-cargo test --test tools_live --test write_live --test mcp_server --test mysql_live -- --ignored ${ARGS_REST[@]+"${ARGS_REST[@]}"}
+cargo test --test tools_live --test write_live --test admin_live --test mcp_server --test mysql_live -- --ignored ${ARGS_REST[@]+"${ARGS_REST[@]}"}

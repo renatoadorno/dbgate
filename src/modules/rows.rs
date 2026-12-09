@@ -14,6 +14,29 @@ pub fn column_index(result: &QueryResultSet, name: &str) -> Option<usize> {
     result.columns.iter().position(|column| column.name == name)
 }
 
+/// Texto da célula, quando a coluna existe e o valor é texto.
+pub fn text_at(row: &[CellValue], index: Option<usize>) -> Option<&str> {
+    match row.get(index?)? {
+        CellValue::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// Em servidor sem distinção de maiúsculas, mais de uma linha pode casar com o nome pedido:
+/// vence a grafia exata, senão a primeira.
+pub fn exact_or_first<'r>(
+    found: &'r QueryResultSet,
+    name: Option<usize>,
+    requested: &str,
+) -> Option<&'r [CellValue]> {
+    for row in &found.rows {
+        if text_at(row, name) == Some(requested) {
+            return Some(row);
+        }
+    }
+    found.rows.first().map(Vec::as_slice)
+}
+
 /// Tira as linhas que citam tabela fora da política nas colunas indicadas.
 ///
 /// O aviso sai sempre que a política esconde tabelas, tenha omitido linhas ou não: um aviso

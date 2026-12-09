@@ -67,6 +67,7 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedAffectedRows
         | ErrorCode::BlockedMutationShape
         | ErrorCode::BlockedTableEngine
+        | ErrorCode::BlockedSystemProcess
         | ErrorCode::InteractiveCancelled
         | ErrorCode::ResultNotFound
         | ErrorCode::ResultCacheError
@@ -129,6 +130,9 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         }
         ErrorCode::BlockedTableEngine => Some(
             "O teto de linhas desfaz a escrita com `ROLLBACK`, que só funciona em InnoDB: view, MyISAM, MEMORY e CSV gravam na hora. Escreva direto na tabela InnoDB de origem.",
+        ),
+        ErrorCode::BlockedSystemProcess => Some(
+            "O `kill` só interrompe sessões de cliente. Confira o id em `dbgate processlist` (tool `show_process_list`).",
         ),
         ErrorCode::InvalidInput
         | ErrorCode::InvalidAlias
@@ -215,6 +219,7 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedAffectedRows
         | ErrorCode::BlockedMutationShape
         | ErrorCode::BlockedTableEngine
+        | ErrorCode::BlockedSystemProcess
         | ErrorCode::InteractiveCancelled
         | ErrorCode::McpServerError => None,
     }

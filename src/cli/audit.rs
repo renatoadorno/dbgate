@@ -95,6 +95,7 @@ fn audit_envelope(
             "sql",
             "sql_hash",
             "tables",
+            "process_id",
         ],
     };
     let mut columns = Vec::with_capacity(names.len());
@@ -164,13 +165,17 @@ fn audit_row(record: &AuditRecord, view: AuditView) -> Vec<Value> {
             json!(record.sql),
             json!(record.sql_hash),
             json!(record.tables),
+            json!(record.process_id),
         ],
     }
 }
 
-/// O SQL (encurtado para caber na linha) ou as tabelas citadas.
+/// O SQL (encurtado para caber na linha), o processo do `kill` ou as tabelas citadas.
 fn summary_target(record: &AuditRecord) -> String {
     const MAX_TARGET_CHARS: usize = 60;
+    if let Some(process_id) = record.process_id {
+        return format!("processo {process_id}");
+    }
     let Some(sql) = &record.sql else {
         return record.tables.join(", ");
     };

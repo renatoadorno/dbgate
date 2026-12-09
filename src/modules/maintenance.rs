@@ -1,5 +1,5 @@
 //! Diagnóstico de manutenção: fragmentação e índices sem uso ou redundantes. Nada aqui altera
-//! o banco; `OPTIMIZE TABLE` fica para o perfil `maintenance` da v1.1.
+//! o banco; o `OPTIMIZE TABLE` do perfil `maintenance` fica em `admin`.
 
 use crate::core::error::Result;
 use crate::core::model::QueryResultSet;

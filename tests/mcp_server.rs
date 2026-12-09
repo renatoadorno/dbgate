@@ -159,7 +159,10 @@ const READ_TOOLS: [&str; 19] = [
     "show_process_list",
 ];
 
-const WRITE_TOOLS: [&str; 1] = ["run_mutation"];
+const WRITE_TOOLS: [&str; 3] = ["kill_process", "optimize_table", "run_mutation"];
+
+/// Tools que podem perder trabalho alheio ou gravar dados.
+const DESTRUCTIVE_TOOLS: [&str; 2] = ["kill_process", "run_mutation"];
 
 async fn list_tools(client: &mut McpClient) -> Vec<Value> {
     let listed = client.request("tools/list", json!({})).await;
@@ -183,8 +186,8 @@ fn tool_names(tools: &[Value]) -> Vec<String> {
         if writes {
             assert_eq!(
                 tool["annotations"]["destructiveHint"],
-                json!(true),
-                "{name}"
+                json!(DESTRUCTIVE_TOOLS.contains(&name)),
+                "{name}: `destructiveHint` errado"
             );
         }
         assert!(
@@ -287,6 +290,31 @@ async fn mutation_needs_the_safe_write_profile_for_the_agent() {
             .is_some_and(|hint| hint.contains("--mcp-profile safe-write")),
         "{envelope}"
     );
+}
+
+#[tokio::test]
+async fn maintenance_tools_need_the_maintenance_profile_for_the_agent() {
+    let mut writer = offline("writer");
+    writer.security.profile = SecurityProfile::Maintenance;
+    writer.security.mcp_profile = SecurityProfile::SafeWrite;
+    let mut client = McpClient::start(gateway_with(vec![writer]), None).await;
+
+    let killed = client.call("kill_process", json!({"process_id": 42})).await;
+    let optimized = client
+        .call("optimize_table", json!({"table": "orders"}))
+        .await;
+
+    for refused in [killed, optimized] {
+        assert!(refused.is_error);
+        let envelope = refused.json();
+        assert_eq!(envelope["code"], json!("BLOCKED_PROFILE"), "{envelope}");
+        assert!(
+            envelope["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("--mcp-profile maintenance")),
+            "{envelope}"
+        );
+    }
 }
 
 #[tokio::test]

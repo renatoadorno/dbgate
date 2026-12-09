@@ -13,13 +13,12 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Connection, MySql, Transaction};
 
 use super::{
-    MysqlPoolManager, acquire_connection, fetch_connection_id, kill_running_query, map_query_error,
-    plan_from_cell,
+    MysqlPoolManager, acquire_connection, fetch_connection_id, kill_running_query, plan_from_cell,
+    statement_error,
 };
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::ConnectionConfig;
 use crate::db::decode::{BinaryColumns, decode_row, extract_columns};
-use crate::db::server_error;
 use crate::security::{MutationDecision, StatementCategory};
 
 /// Confere o plano lido dentro da transação, ou o motivo de não haver plano; um erro desfaz a
@@ -208,14 +207,4 @@ async fn read_plan(
     let cells = decode_row(&row, columns.len(), BinaryColumns::TextWhenUtf8)
         .map_err(|err| statement_error(err, secret).to_string())?;
     plan_from_cell(cells.first())
-}
-
-/// Erro do servidor passa pelo filtro que omite valores de linha; o resto, pelo mapa geral.
-fn statement_error(err: sqlx::Error, secret: &str) -> DbgateError {
-    match err {
-        sqlx::Error::Database(db_error) => DbgateError::DatabaseQueryError {
-            details: server_error::describe(db_error.as_ref(), secret),
-        },
-        other => map_query_error(other, secret),
-    }
 }

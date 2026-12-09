@@ -1,7 +1,9 @@
 //! Pool lazy MySQL com sessão `READ ONLY`, streaming limitado e `KILL QUERY` em timeout.
 
+mod admin;
 mod mutation;
 
+pub use admin::{AdminCommand, AdminMessage, AdminRun, execute_admin};
 pub use mutation::{MutationMode, MutationRun, PlanCheck};
 
 use std::collections::HashMap;
@@ -527,6 +529,16 @@ pub fn sanitize_error(message: &str, secret: &str) -> String {
         return message.to_string();
     }
     message.replace(secret, "[REDACTED]")
+}
+
+/// Erro do servidor passa pelo filtro que omite valores de linha; o resto, pelo mapa geral.
+fn statement_error(err: sqlx::Error, secret: &str) -> DbgateError {
+    match err {
+        sqlx::Error::Database(db_error) => DbgateError::DatabaseQueryError {
+            details: server_error::describe(db_error.as_ref(), secret),
+        },
+        other => map_query_error(other, secret),
+    }
 }
 
 fn map_query_error(err: sqlx::Error, secret: &str) -> DbgateError {

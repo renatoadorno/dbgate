@@ -43,6 +43,26 @@ pub struct RunMutation {
     pub connection: Option<String>,
 }
 
+/// Processo cuja consulta será interrompida.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KillProcess {
+    /// Id do processo, como sai em `show_process_list`.
+    pub process_id: u64,
+    /// Apelido da conexão (veja `list_connections`). Omitido, usa a conexão padrão.
+    #[serde(default)]
+    pub connection: Option<String>,
+}
+
+/// Tabela a reorganizar.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OptimizeTable {
+    /// Nome da tabela no banco da conexão.
+    pub table: String,
+    /// Apelido da conexão (veja `list_connections`). Omitido, usa a conexão padrão.
+    #[serde(default)]
+    pub connection: Option<String>,
+}
+
 /// Consulta a analisar com `EXPLAIN`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExplainQuery {

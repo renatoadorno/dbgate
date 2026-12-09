@@ -17,16 +17,17 @@ use crate::core::model::{
 };
 use crate::db::mysql::MutationMode;
 use crate::mcp::params::{
-    CountRecords, ExplainQuery, GenerateJsonSchema, ListTableDetails, ListTables, ProcessList,
-    ReadChunk, RunMutation, RunQuery, SlowestQueries, Table, TableSchema, TablesSchema, Target,
+    CountRecords, ExplainQuery, GenerateJsonSchema, KillProcess, ListTableDetails, ListTables,
+    OptimizeTable, ProcessList, ReadChunk, RunMutation, RunQuery, SlowestQueries, Table,
+    TableSchema, TablesSchema, Target,
 };
-use crate::modules::{Gateway, TableListing, ToolRequest};
+use crate::modules::{Gateway, KillScope, TableListing, ToolRequest};
 use crate::output::format::{ColorChoice, render};
 use crate::output::{ChunkRequest, ResultEnvelope, read_chunk};
 use crate::secrets::SecretStore;
 
-/// Tools que mudam o banco; `dbgate mcp --readonly` as tira da lista.
-const WRITE_TOOLS: [&str; 1] = ["run_mutation"];
+/// Tools que mudam dados ou o estado do servidor; `dbgate mcp --readonly` as tira da lista.
+const WRITE_TOOLS: [&str; 3] = ["run_mutation", "kill_process", "optimize_table"];
 
 /// O que a sessão MCP pode fazer além de ler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +158,31 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
             .state
             .gateway
             .mutate(&self.context(), alias.as_ref(), &params.sql, mode)
+            .await?;
+        to_json(&report)
+    }
+
+    async fn kill_text(&self, params: KillProcess) -> error::Result<String> {
+        let alias = self.connection(params.connection)?;
+        let report = self
+            .state
+            .gateway
+            .kill(
+                &self.context(),
+                alias.as_ref(),
+                params.process_id,
+                KillScope::Query,
+            )
+            .await?;
+        to_json(&report)
+    }
+
+    async fn optimize_text(&self, params: OptimizeTable) -> error::Result<String> {
+        let alias = self.connection(params.connection)?;
+        let report = self
+            .state
+            .gateway
+            .optimize(&self.context(), alias.as_ref(), &params.table)
             .await?;
         to_json(&report)
     }
@@ -443,6 +469,35 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
     async fn run_mutation(&self, Parameters(params): Parameters<RunMutation>) -> CallToolResult {
         respond(self.mutation_text(params).await)
     }
+
+    #[tool(
+        description = "Interrompe a consulta em curso de um processo (`KILL QUERY`); a sessão dele continua. Pegue o id em `show_process_list`. Só funciona na conexão com perfil MCP `maintenance`, e threads internas do servidor (replicação, agendador de eventos) são recusadas.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn kill_process(&self, Parameters(params): Parameters<KillProcess>) -> CallToolResult {
+        respond(self.kill_text(params).await)
+    }
+
+    #[tool(
+        description = "Reorganiza uma tabela com `OPTIMIZE TABLE` para recuperar o espaço livre que `find_fragmented_tables` aponta; em InnoDB, o servidor recria a tabela e atualiza as estatísticas. Só funciona na conexão com perfil MCP `maintenance`. Em tabela grande, leva tempo e disco: o tempo limite de consulta da conexão interrompe e desfaz.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn optimize_table(
+        &self,
+        Parameters(params): Parameters<OptimizeTable>,
+    ) -> CallToolResult {
+        respond(self.optimize_text(params).await)
+    }
 }
 
 // Sem `router`, a macro monta um router novo por chamada e ignora as rotas tiradas pelo modo.
@@ -455,7 +510,7 @@ impl<S: SecretStore + 'static> ServerHandler for DbgateServer<S> {
             e resultado grande traz `result_id` para `read_result_chunk`. Erros trazem `code` e `hint` dizendo como reformular.";
         let instructions = match self.state.mode {
             McpMode::Standard => format!(
-                "Gateway para MySQL: leitura em toda conexão; escrita (`run_mutation`) só onde o `mcp_profile` de `list_connections` é `safe-write`. {COMMON}"
+                "Gateway para MySQL: leitura em toda conexão; escrita (`run_mutation`) só onde o `mcp_profile` de `list_connections` é `safe-write`, e manutenção (`kill_process`, `optimize_table`) só onde é `maintenance`. {COMMON}"
             ),
             McpMode::Readonly => {
                 format!("Gateway somente leitura para MySQL: esta sessão não escreve. {COMMON}")

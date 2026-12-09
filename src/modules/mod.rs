@@ -1,9 +1,11 @@
-//! Serviços de leitura e diagnóstico compartilhados pela CLI e pelo servidor MCP.
+//! Serviços compartilhados pela CLI e pelo servidor MCP: leitura, diagnóstico, escrita
+//! controlada e manutenção.
 //!
 //! Toda operação passa pelo mesmo caminho: resolve a conexão, abre a [`Session`], executa
 //! (SQL externo pelo Query Guard, catálogo com parâmetros ligados) e entrega pelo Output
-//! Engine.
+//! Engine ou num relatório próprio, sempre registrada na trilha de auditoria.
 
+pub mod admin;
 pub mod data;
 pub mod database;
 pub mod inspection;
@@ -14,8 +16,9 @@ mod session;
 mod views;
 pub mod write;
 
+pub use admin::{KillReport, KillScope, OptimizeReport};
 pub use inspection::TableListing;
-pub use session::Session;
+pub use session::{Session, TableStorage};
 pub use write::MutationReport;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -172,6 +175,7 @@ impl ToolRequest {
             operation,
             sql,
             tables,
+            process_id: None,
         }
     }
 }
@@ -226,14 +230,7 @@ impl<S: SecretStore> Gateway<S> {
     ) -> Result<Delivered> {
         let started = Instant::now();
         let subject = request.audit_subject();
-        let config = match self.lookup(connection) {
-            Ok(config) => config,
-            Err(err) => {
-                let target = AuditTarget::requested(connection);
-                self.record(ctx, subject, target, started, Err(&err));
-                return Err(err);
-            }
-        };
+        let config = self.lookup_audited(ctx, connection, &subject, started)?;
         let delivered = self.deliver(ctx, connection, &config, request).await;
         let rows = delivered
             .as_ref()
@@ -255,15 +252,9 @@ impl<S: SecretStore> Gateway<S> {
             operation: AuditOperation::GenerateTableJsonSchema,
             sql: None,
             tables: vec![table.to_string()],
+            process_id: None,
         };
-        let config = match self.lookup(connection) {
-            Ok(config) => config,
-            Err(err) => {
-                let target = AuditTarget::requested(connection);
-                self.record(ctx, subject, target, started, Err(&err));
-                return Err(err);
-            }
-        };
+        let config = self.lookup_audited(ctx, connection, &subject, started)?;
         let report = self
             .describe(ctx, connection, &config, table, samples)
             .await;
@@ -293,18 +284,81 @@ impl<S: SecretStore> Gateway<S> {
             operation,
             sql: Some(sql),
             tables: Vec::new(),
+            process_id: None,
         };
-        let config = match self.lookup(connection) {
-            Ok(config) => config,
-            Err(err) => {
-                let target = AuditTarget::requested(connection);
-                self.record(ctx, subject, target, started, Err(&err));
-                return Err(err);
-            }
-        };
+        let config = self.lookup_audited(ctx, connection, &subject, started)?;
         let report = self.write(ctx, connection, &config, sql, mode).await;
         let rows = report.as_ref().map(|report| report.affected_rows);
         self.record(ctx, subject, AuditTarget::resolved(&config), started, rows);
+        report
+    }
+
+    /// Interrompe a consulta (ou, pela CLI, a sessão) de outro processo; perfil `maintenance`.
+    pub async fn kill(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        process_id: u64,
+        scope: KillScope,
+    ) -> Result<KillReport> {
+        let started = Instant::now();
+        let operation = match scope {
+            KillScope::Query => AuditOperation::KillQuery,
+            KillScope::Connection => AuditOperation::KillConnection,
+        };
+        // O SQL do `KILL` é do dbgate, não do chamador: o processo vai em campo próprio, que o
+        // mascaramento de literais não apaga.
+        let subject = AuditSubject {
+            operation,
+            sql: None,
+            tables: Vec::new(),
+            process_id: Some(process_id),
+        };
+        let config = self.lookup_audited(ctx, connection, &subject, started)?;
+        let report = async {
+            let session = self.open_session(ctx, connection, &config)?;
+            admin::kill(&session, process_id, scope).await
+        }
+        .await;
+        let outcome = report.as_ref().map(|_| 0);
+        self.record(
+            ctx,
+            subject,
+            AuditTarget::resolved(&config),
+            started,
+            outcome,
+        );
+        report
+    }
+
+    /// Reorganiza uma tabela com `OPTIMIZE TABLE`; perfil `maintenance`.
+    pub async fn optimize(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        table: &str,
+    ) -> Result<OptimizeReport> {
+        let started = Instant::now();
+        let subject = AuditSubject {
+            operation: AuditOperation::OptimizeTable,
+            sql: None,
+            tables: vec![table.to_string()],
+            process_id: None,
+        };
+        let config = self.lookup_audited(ctx, connection, &subject, started)?;
+        let report = async {
+            let session = self.open_session(ctx, connection, &config)?;
+            admin::optimize(&session, table).await
+        }
+        .await;
+        let outcome = report.as_ref().map(|_| 0);
+        self.record(
+            ctx,
+            subject,
+            AuditTarget::resolved(&config),
+            started,
+            outcome,
+        );
         report
     }
 
@@ -316,6 +370,35 @@ impl<S: SecretStore> Gateway<S> {
     fn lookup(&self, connection: Option<&ConnectionAlias>) -> Result<ConnectionConfig> {
         self.repo.check_store()?;
         self.repo.resolve(connection)
+    }
+
+    /// Resolve a conexão; se nem isso der certo, a recusa já vai para a trilha.
+    fn lookup_audited(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        subject: &AuditSubject<'_>,
+        started: Instant,
+    ) -> Result<ConnectionConfig> {
+        match self.lookup(connection) {
+            Ok(config) => Ok(config),
+            Err(err) => {
+                let target = AuditTarget::requested(connection);
+                self.record(ctx, subject.clone(), target, started, Err(&err));
+                Err(err)
+            }
+        }
+    }
+
+    /// Sessão da chamada, depois de conferir se a origem pode cair na conexão pedida.
+    fn open_session<'s>(
+        &'s self,
+        ctx: &'s ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        config: &'s ConnectionConfig,
+    ) -> Result<Session<'s>> {
+        check_origin(ctx, connection, config)?;
+        Session::open(config, ctx, &self.pools)
     }
 
     async fn deliver(
@@ -343,8 +426,7 @@ impl<S: SecretStore> Gateway<S> {
         sql: &str,
         mode: MutationMode,
     ) -> Result<MutationReport> {
-        check_origin(ctx, connection, config)?;
-        let session = Session::open(config, ctx, &self.pools)?;
+        let session = self.open_session(ctx, connection, config)?;
         write::mutate(&session, sql, mode).await
     }
 

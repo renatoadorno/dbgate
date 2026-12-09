@@ -213,6 +213,7 @@ fn queries_of_the_same_shape_share_the_fingerprint() {
                 operation: AuditOperation::RunQuery,
                 sql: Some(sql),
                 tables: Vec::new(),
+                process_id: None,
             },
             AuditTarget::default(),
             Ok(1),
@@ -242,6 +243,7 @@ fn huge_sql_is_stored_short_but_hashed_whole() {
                 operation: AuditOperation::RunQuery,
                 sql: Some(&sql),
                 tables: Vec::new(),
+                process_id: None,
             },
             AuditTarget::default(),
             Ok(0),
@@ -266,6 +268,7 @@ fn sample(connection: &str, rows: u64) -> AuditRecord {
             operation: AuditOperation::GetDatabaseSummary,
             sql: None,
             tables: Vec::new(),
+            process_id: None,
         },
         AuditTarget {
             connection: Some(connection.to_string()),

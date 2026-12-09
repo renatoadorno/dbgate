@@ -192,14 +192,12 @@ impl QueryGuard {
         output: &OutputPolicy,
         ctx: &ExecutionContext,
     ) -> Result<MutationDecision> {
-        let profile = security.profile_for(ctx);
-        if profile != SecurityProfile::SafeWrite {
-            return Err(DbgateError::BlockedProfile {
-                operation: "escrita (`INSERT`, `UPDATE`, `DELETE`)".to_string(),
-                profile,
-                required: SecurityProfile::SafeWrite,
-            });
-        }
+        Self::require_profile(
+            security,
+            ctx,
+            SecurityProfile::SafeWrite,
+            "escrita (`INSERT`, `UPDATE`, `DELETE`)",
+        )?;
         let protected = ColumnRules::compile(&output.redaction_rules)?;
 
         let sql = sql.trim();
@@ -207,6 +205,24 @@ impl QueryGuard {
         let decision = mutation::evaluate_mutation(sql, &statement, security, ctx)?;
         columns::check_written_columns(&statement, &protected)?;
         Ok(decision)
+    }
+
+    /// Falha fechado quando o perfil que vale na execução não é `required`.
+    pub fn require_profile(
+        security: &SecurityPolicy,
+        ctx: &ExecutionContext,
+        required: SecurityProfile,
+        operation: &str,
+    ) -> Result<()> {
+        let profile = security.profile_for(ctx);
+        if profile == required {
+            return Ok(());
+        }
+        Err(DbgateError::BlockedProfile {
+            operation: operation.to_string(),
+            profile,
+            required,
+        })
     }
 
     fn validate(

@@ -5,14 +5,28 @@ use serde_json::Value;
 
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::{CellValue, ConnectionConfig, PreflightAction, QueryResultSet};
+use crate::core::model::{ConnectionConfig, PreflightAction, QueryResultSet, SecurityProfile};
 use crate::db::catalog::CatalogQuery;
 use crate::db::identifiers::{RequestedTable, TableName};
-use crate::db::mysql::{MutationMode, MutationRun, MysqlPoolManager, PlanCheck};
+use crate::db::mysql::{
+    AdminCommand, AdminRun, MutationMode, MutationRun, MysqlPoolManager, PlanCheck, execute_admin,
+};
+use crate::modules::rows::{column_index, exact_or_first, text_at};
 use crate::modules::views::check_view_sources;
 use crate::security::preflight::{analyze_plan, judge};
 use crate::security::tables::TablePolicy;
 use crate::security::{GuardDecision, MutationDecision, QueryGuard, StatementCategory, TableRef};
+
+/// Tipo e engine de uma tabela, lidos do catálogo.
+#[derive(Debug, Clone)]
+pub struct TableStorage {
+    /// Nome com a grafia do catálogo.
+    pub name: String,
+    /// `true` para view (ou qualquer tipo que não seja `BASE TABLE`).
+    pub is_view: bool,
+    /// Engine da tabela; vazio em view.
+    pub engine: Option<String>,
+}
 
 /// Contexto compartilhado pelos serviços durante uma chamada.
 pub struct Session<'a> {
@@ -127,6 +141,41 @@ impl<'a> Session<'a> {
             .await
     }
 
+    /// Falha fechado quando o perfil que vale na chamada não é `required`.
+    pub fn require_profile(&self, required: SecurityProfile, operation: &str) -> Result<()> {
+        QueryGuard::require_profile(&self.config.security, self.ctx, required, operation)
+    }
+
+    /// Origem e trava de leitura da chamada.
+    pub fn context(&self) -> &ExecutionContext {
+        self.ctx
+    }
+
+    /// Executa um comando de manutenção numa conexão própria, fora do pool `READ ONLY`.
+    pub async fn execute_admin(&self, command: &AdminCommand) -> Result<AdminRun> {
+        execute_admin(self.config, command).await
+    }
+
+    /// Tipo e engine de uma tabela do banco da conexão; `None` quando ela não existe.
+    pub async fn table_storage(&self, table: &str) -> Result<Option<TableStorage>> {
+        const STORAGE: &str = "SELECT TABLE_NAME AS table_name, TABLE_TYPE AS table_type, \
+             ENGINE AS engine FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?";
+
+        let found = self
+            .catalog(&CatalogQuery::new(STORAGE).bind_text(table))
+            .await?;
+        let name = column_index(&found, "table_name");
+        let Some(row) = exact_or_first(&found, name, table) else {
+            return Ok(None);
+        };
+        Ok(Some(TableStorage {
+            name: text_at(row, name).unwrap_or(table).to_string(),
+            is_view: text_at(row, column_index(&found, "table_type")) != Some("BASE TABLE"),
+            engine: text_at(row, column_index(&found, "engine")).map(str::to_string),
+        }))
+    }
+
     /// Executa uma consulta fixa ao catálogo.
     pub async fn catalog(&self, query: &CatalogQuery) -> Result<QueryResultSet> {
         self.pools.fetch_catalog(self.config, query).await
@@ -197,19 +246,7 @@ fn local_table(name: &str) -> TableRef {
     }
 }
 
-/// Em servidor sem distinção de maiúsculas, mais de uma linha pode casar: vence a grafia exata.
 fn pick_exact_match(found: &QueryResultSet, requested: &str) -> Option<String> {
-    let mut first = None;
-    for row in &found.rows {
-        let Some(CellValue::String(name)) = row.first() else {
-            continue;
-        };
-        if name == requested {
-            return Some(name.clone());
-        }
-        if first.is_none() {
-            first = Some(name.clone());
-        }
-    }
-    first
+    let row = exact_or_first(found, Some(0), requested)?;
+    text_at(row, Some(0)).map(str::to_string)
 }

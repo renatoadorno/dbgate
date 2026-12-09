@@ -40,6 +40,7 @@ fn seed(state_home: &Path) {
                 operation: AuditOperation::RunQuery,
                 sql: Some(sql),
                 tables: Vec::new(),
+                process_id: None,
             },
             AuditTarget {
                 connection: Some(connection.to_string()),

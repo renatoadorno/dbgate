@@ -63,6 +63,12 @@ pub enum AuditOperation {
     RunMutation,
     /// `mutate --dry-run` / `run_mutation` com `dry_run`: escrita executada e desfeita.
     DryRunMutation,
+    /// `kill` / `kill_process`: `KILL QUERY`.
+    KillQuery,
+    /// `kill --connection-kill`: `KILL`, que derruba a sessão.
+    KillConnection,
+    /// `optimize` / `optimize_table`.
+    OptimizeTable,
 }
 
 /// Desfecho de uma operação.
@@ -86,6 +92,8 @@ pub struct AuditSubject<'a> {
     pub sql: Option<&'a str>,
     /// Tabelas citadas pelo nome.
     pub tables: Vec<String>,
+    /// Processo do servidor alvo do `kill`.
+    pub process_id: Option<u64>,
 }
 
 /// Conexão em que a operação rodou, ou a pedida quando nem chegou a ser resolvida.
@@ -141,6 +149,9 @@ pub struct AuditRecord {
     /// Tabelas citadas pelo nome.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<String>,
+    /// Processo do servidor alvo do `kill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<u64>,
     /// Desfecho.
     pub decision: AuditDecision,
     /// Código do erro, quando houve.
@@ -187,6 +198,7 @@ impl AuditRecord {
             sql,
             sql_hash,
             tables: subject.tables,
+            process_id: subject.process_id,
             decision,
             code,
             rows,

@@ -9,11 +9,10 @@
 use serde::Serialize;
 
 use crate::core::error::{DbgateError, Result};
-use crate::core::model::{CellValue, QueryResultSet};
 use crate::db::catalog::CatalogQuery;
 use crate::db::mysql::MutationMode;
 use crate::modules::Session;
-use crate::modules::rows::column_index;
+use crate::modules::rows::{column_index, text_at};
 use crate::modules::views::check_view_sources;
 use crate::security::{MutationDecision, StatementCategory, TableRef};
 
@@ -80,10 +79,6 @@ pub async fn mutate(
 
 /// A tabela alvo precisa estar no banco da conexão e ser InnoDB; devolve a grafia do catálogo.
 async fn confirm_target(session: &Session<'_>, target: &TableRef) -> Result<String> {
-    const TARGET: &str = "SELECT TABLE_NAME AS table_name, TABLE_TYPE AS table_type, \
-         ENGINE AS engine FROM information_schema.TABLES \
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?";
-
     let database = session.config().database.as_str();
     if let Some(schema) = &target.schema
         && !schema.eq_ignore_ascii_case(database)
@@ -94,46 +89,24 @@ async fn confirm_target(session: &Session<'_>, target: &TableRef) -> Result<Stri
         });
     }
 
-    let found = session
-        .catalog(&CatalogQuery::new(TARGET).bind_text(target.table.as_str()))
-        .await?;
-    let columns = TargetColumns::locate(&found);
-    let Some(row) = exact_or_first(&found, columns.name, &target.table) else {
+    let Some(storage) = session.table_storage(&target.table).await? else {
         return Err(DbgateError::TableNotFound {
             table: target.table.clone(),
             database: database.to_string(),
         });
     };
-
-    let name = text_at(row, columns.name)
-        .unwrap_or(&target.table)
-        .to_string();
-    let engine = text_at(row, columns.engine);
-    let kind = match (text_at(row, columns.table_type), engine) {
-        (Some("BASE TABLE"), Some(engine)) if engine.eq_ignore_ascii_case("InnoDB") => {
-            return Ok(name);
+    let kind = match (storage.is_view, storage.engine.as_deref()) {
+        (true, _) => "uma view".to_string(),
+        (false, Some(engine)) if engine.eq_ignore_ascii_case("InnoDB") => {
+            return Ok(storage.name);
         }
-        (Some("BASE TABLE"), Some(engine)) => format!("uma tabela {engine}"),
-        (Some("BASE TABLE"), None) => "uma tabela sem engine informada".to_string(),
-        _ => "uma view".to_string(),
+        (false, Some(engine)) => format!("uma tabela {engine}"),
+        (false, None) => "uma tabela sem engine informada".to_string(),
     };
-    Err(DbgateError::BlockedTableEngine { table: name, kind })
-}
-
-struct TargetColumns {
-    name: Option<usize>,
-    table_type: Option<usize>,
-    engine: Option<usize>,
-}
-
-impl TargetColumns {
-    fn locate(result: &QueryResultSet) -> Self {
-        Self {
-            name: column_index(result, "table_name"),
-            table_type: column_index(result, "table_type"),
-            engine: column_index(result, "engine"),
-        }
-    }
+    Err(DbgateError::BlockedTableEngine {
+        table: storage.name,
+        kind,
+    })
 }
 
 /// Chave estrangeira em cascata muda as tabelas filhas fora da contagem do MySQL: `DELETE`
@@ -250,25 +223,4 @@ async fn trigger_warnings(
         }
     }
     Ok(warnings)
-}
-
-/// Em servidor sem distinção de maiúsculas, mais de uma linha pode casar: vence a grafia exata.
-fn exact_or_first<'r>(
-    found: &'r QueryResultSet,
-    name: Option<usize>,
-    requested: &str,
-) -> Option<&'r Vec<CellValue>> {
-    for row in &found.rows {
-        if text_at(row, name) == Some(requested) {
-            return Some(row);
-        }
-    }
-    found.rows.first()
-}
-
-fn text_at(row: &[CellValue], index: Option<usize>) -> Option<&str> {
-    match row.get(index?)? {
-        CellValue::String(text) => Some(text),
-        _ => None,
-    }
 }

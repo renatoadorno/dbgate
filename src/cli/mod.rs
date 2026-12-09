@@ -1,5 +1,6 @@
 //! Interface de linha de comando (`clap`) do binário `dbgate`.
 
+pub mod admin;
 pub mod audit;
 pub mod conn;
 mod json;
@@ -59,6 +60,12 @@ pub enum Command {
 
     /// Executa um `INSERT`, `UPDATE` ou `DELETE` com teto de linhas (perfil `safe-write`).
     Mutate(mutate::MutateArgs),
+
+    /// Interrompe a consulta de um processo do servidor (perfil `maintenance`).
+    Kill(admin::KillArgs),
+
+    /// Reorganiza uma tabela com `OPTIMIZE TABLE` (perfil `maintenance`).
+    Optimize(admin::OptimizeArgs),
 
     /// Lê por blocos ou limpa resultados que passaram do orçamento inline.
     Results(results::ResultsArgs),
@@ -129,6 +136,14 @@ pub async fn run() -> CliOutcome {
         },
         Command::Mutate(args) => match keyring_gateway() {
             Ok(gateway) => mutate::execute(args, &gateway, &ctx, output_mode).await,
+            Err(err) => Err(err),
+        },
+        Command::Kill(args) => match keyring_gateway() {
+            Ok(gateway) => admin::kill(args, &gateway, &ctx, output_mode).await,
+            Err(err) => Err(err),
+        },
+        Command::Optimize(args) => match keyring_gateway() {
+            Ok(gateway) => admin::optimize(args, &gateway, &ctx, output_mode).await,
             Err(err) => Err(err),
         },
         Command::Results(args) => results::execute(args, output_mode),
