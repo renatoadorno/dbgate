@@ -65,6 +65,7 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedDeleteDisabled
         | ErrorCode::BlockedAffectedRows
         | ErrorCode::BlockedMutationShape
+        | ErrorCode::BlockedTableEngine
         | ErrorCode::InteractiveCancelled
         | ErrorCode::ResultNotFound
         | ErrorCode::ResultCacheError
@@ -125,6 +126,9 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::BlockedDeleteDisabled => {
             Some("Só um humano libera, pela CLI: `dbgate conn edit <apelido> --allow-delete`.")
         }
+        ErrorCode::BlockedTableEngine => Some(
+            "O teto de linhas desfaz a escrita com `ROLLBACK`, que só funciona em InnoDB: view, MyISAM, MEMORY e CSV gravam na hora. Escreva direto na tabela InnoDB de origem.",
+        ),
         ErrorCode::InvalidInput
         | ErrorCode::InvalidAlias
         | ErrorCode::InvalidUri
@@ -207,6 +211,7 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::BlockedDeleteDisabled
         | ErrorCode::BlockedAffectedRows
         | ErrorCode::BlockedMutationShape
+        | ErrorCode::BlockedTableEngine
         | ErrorCode::InteractiveCancelled
         | ErrorCode::McpServerError => None,
     }

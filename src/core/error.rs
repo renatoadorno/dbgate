@@ -84,6 +84,8 @@ pub enum ErrorCode {
     BlockedAffectedRows,
     /// Forma de mutação recusada: `REPLACE`, mais de uma tabela, CTE antes do DML.
     BlockedMutationShape,
+    /// Escrita em view ou em tabela sem transação, onde o `ROLLBACK` não desfaz nada.
+    BlockedTableEngine,
     /// Operação interativa cancelada pelo usuário.
     InteractiveCancelled,
     /// Resultado paginado expirado ou inexistente no cache.
@@ -125,7 +127,8 @@ impl ErrorCode {
             | Self::BlockedTautologicalWhere
             | Self::BlockedDeleteDisabled
             | Self::BlockedAffectedRows
-            | Self::BlockedMutationShape => true,
+            | Self::BlockedMutationShape
+            | Self::BlockedTableEngine => true,
             Self::InvalidInput
             | Self::InvalidAlias
             | Self::InvalidUri
@@ -458,6 +461,15 @@ pub enum DbgateError {
         hint: String,
     },
 
+    /// O teto de linhas depende do `ROLLBACK`, que só existe em tabela InnoDB.
+    #[error("Mutação bloqueada: `{table}` é {kind}; a escrita só vale em tabela InnoDB.")]
+    BlockedTableEngine {
+        /// Tabela ou view alvo.
+        table: String,
+        /// `uma view` ou `uma tabela <ENGINE>`.
+        kind: String,
+    },
+
     /// Cancelamento interativo via Ctrl+C ou Esc.
     #[error("Operação cancelada pelo usuário.")]
     InteractiveCancelled,
@@ -558,6 +570,7 @@ impl DbgateError {
             Self::BlockedDeleteDisabled => ErrorCode::BlockedDeleteDisabled,
             Self::BlockedAffectedRows { .. } => ErrorCode::BlockedAffectedRows,
             Self::BlockedMutationShape { .. } => ErrorCode::BlockedMutationShape,
+            Self::BlockedTableEngine { .. } => ErrorCode::BlockedTableEngine,
             Self::InteractiveCancelled => ErrorCode::InteractiveCancelled,
             Self::ResultNotFound { .. } => ErrorCode::ResultNotFound,
             Self::ResultCacheError { .. } => ErrorCode::ResultCacheError,
@@ -628,6 +641,7 @@ impl DbgateError {
             | Self::BlockedMissingWhere { .. }
             | Self::BlockedTautologicalWhere { .. }
             | Self::BlockedDeleteDisabled
+            | Self::BlockedTableEngine { .. }
             | Self::InteractiveCancelled
             | Self::ResultNotFound { .. }
             | Self::ResultCacheError { .. }

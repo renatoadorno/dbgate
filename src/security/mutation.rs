@@ -7,14 +7,14 @@
 //! de alterar a tabela inteira para só então desfazer.
 
 use sqlparser::ast::{
-    AssignmentTarget, Delete, Expr, FromTable, Insert, LimitClause, OnInsert, Query, SetExpr,
-    Statement, TableFactor, TableObject, TableWithJoins, Update,
+    Assignment, AssignmentTarget, Delete, Expr, FromTable, Insert, LimitClause, OnInsert, Query,
+    SetExpr, Statement, TableFactor, TableObject, TableWithJoins, Update,
 };
 
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::SecurityPolicy;
-use crate::security::inspector::{inspect_statement, object_name_to_table_ref};
+use crate::security::inspector::{inspect_statement, last_object_ident, object_name_to_table_ref};
 use crate::security::limit::u64_literal;
 use crate::security::parser::parse_single_statement;
 use crate::security::rewrite::{LimitEdit, build_effective_sql};
@@ -93,10 +93,33 @@ pub fn evaluate_mutation(
         category: analysis.category,
         target: analysis.target,
         referenced_tables: analysis.referenced_tables,
+        written_columns: written_columns(statement),
         max_affected_rows,
         limit_applied: analysis.limit_edit.map(LimitEdit::limit),
         warnings,
     })
+}
+
+/// Colunas que um `UPDATE` ou o `ON DUPLICATE KEY UPDATE` de um `INSERT` alteram em linhas que
+/// já existem.
+fn written_columns(statement: &Statement) -> Vec<String> {
+    let assignments: &[Assignment] = match statement {
+        Statement::Update(update) => &update.assignments,
+        Statement::Insert(Insert {
+            on: Some(OnInsert::DuplicateKeyUpdate(assignments)),
+            ..
+        }) => assignments,
+        _ => &[],
+    };
+    let mut columns = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        if let AssignmentTarget::ColumnName(name) = &assignment.target
+            && let Some(column) = last_object_ident(name)
+        {
+            columns.push(column);
+        }
+    }
+    columns
 }
 
 fn analyze_mutation(

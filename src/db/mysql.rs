@@ -1,5 +1,9 @@
 //! Pool lazy MySQL com sessão `READ ONLY`, streaming limitado e `KILL QUERY` em timeout.
 
+mod mutation;
+
+pub use mutation::{MutationMode, MutationRun, PlanCheck};
+
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -116,26 +120,8 @@ impl MysqlPoolManager {
             .run(config, Statement::Guarded(&sql))
             .await
             .map_err(ExecFailure::into_error)?;
-        let plan_error = |details: &str| DbgateError::DatabaseQueryError {
-            details: details.to_string(),
-        };
-        let Some(cell) = run.rows.rows.first().and_then(|row| row.first()) else {
-            return Err(plan_error("o `EXPLAIN` não devolveu plano"));
-        };
-        match cell {
-            CellValue::Json(plan) => Ok(plan.clone()),
-            CellValue::String(text) => serde_json::from_str(text)
-                .map_err(|err| plan_error(&format!("plano em JSON ilegível: {err}"))),
-            CellValue::Null
-            | CellValue::Bool(_)
-            | CellValue::Int(_)
-            | CellValue::Uint(_)
-            | CellValue::Float(_)
-            | CellValue::Decimal(_)
-            | CellValue::Bytes(_) => Err(plan_error(
-                "o `EXPLAIN` devolveu o plano num tipo inesperado",
-            )),
-        }
+        let cell = run.rows.rows.first().and_then(|row| row.first());
+        plan_from_cell(cell).map_err(|details| DbgateError::DatabaseQueryError { details })
     }
 
     /// Executa uma consulta fixa do dbgate ao catálogo, na mesma sessão `READ ONLY`.
@@ -299,6 +285,28 @@ fn create_readonly_pool(config: &ConnectionConfig, fingerprint: u64) -> ManagedP
         pool,
         max_exec_time_unsupported,
         fingerprint,
+    }
+}
+
+/// Plano do `EXPLAIN FORMAT=JSON`, que chega como JSON ou texto conforme a versão.
+fn plan_from_cell(cell: Option<&CellValue>) -> std::result::Result<serde_json::Value, String> {
+    let Some(cell) = cell else {
+        return Err("o `EXPLAIN` não devolveu plano".to_string());
+    };
+    match cell {
+        CellValue::Json(plan) => Ok(plan.clone()),
+        CellValue::String(text) => {
+            serde_json::from_str(text).map_err(|err| format!("plano em JSON ilegível: {err}"))
+        }
+        CellValue::Null
+        | CellValue::Bool(_)
+        | CellValue::Int(_)
+        | CellValue::Uint(_)
+        | CellValue::Float(_)
+        | CellValue::Decimal(_)
+        | CellValue::Bytes(_) => {
+            Err("o `EXPLAIN` devolveu o plano num tipo inesperado".to_string())
+        }
     }
 }
 

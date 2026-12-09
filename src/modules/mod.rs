@@ -12,9 +12,11 @@ pub mod monitoring;
 pub mod rows;
 mod session;
 mod views;
+pub mod write;
 
 pub use inspection::TableListing;
 pub use session::Session;
+pub use write::MutationReport;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -27,7 +29,7 @@ use crate::core::error::{DbgateError, Result};
 use crate::core::model::{
     ConnectionAlias, ConnectionConfig, Environment, OutputFormat, QueryResultSet,
 };
-use crate::db::mysql::MysqlPoolManager;
+use crate::db::mysql::{MutationMode, MysqlPoolManager};
 use crate::output::redaction::SessionHasher;
 use crate::output::spill::ResultCache;
 use crate::output::{OutputEngine, ResultEnvelope};
@@ -273,6 +275,39 @@ impl<S: SecretStore> Gateway<S> {
         report
     }
 
+    /// Executa um `INSERT`, `UPDATE` ou `DELETE` do perfil `safe-write`; no `DryRun`, executa
+    /// e desfaz.
+    pub async fn mutate(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        sql: &str,
+        mode: MutationMode,
+    ) -> Result<MutationReport> {
+        let started = Instant::now();
+        let operation = match mode {
+            MutationMode::Apply => AuditOperation::RunMutation,
+            MutationMode::DryRun => AuditOperation::DryRunMutation,
+        };
+        let subject = AuditSubject {
+            operation,
+            sql: Some(sql),
+            tables: Vec::new(),
+        };
+        let config = match self.lookup(connection) {
+            Ok(config) => config,
+            Err(err) => {
+                let target = AuditTarget::requested(connection);
+                self.record(ctx, subject, target, started, Err(&err));
+                return Err(err);
+            }
+        };
+        let report = self.write(ctx, connection, &config, sql, mode).await;
+        let rows = report.as_ref().map(|report| report.affected_rows);
+        self.record(ctx, subject, AuditTarget::resolved(&config), started, rows);
+        report
+    }
+
     /// Fecha os pools abertos.
     pub async fn close(&self) {
         self.pools.close_all().await;
@@ -298,6 +333,19 @@ impl<S: SecretStore> Gateway<S> {
             envelope: engine.prepare(result, &self.cache)?,
             default_format: config.output.default_format,
         })
+    }
+
+    async fn write(
+        &self,
+        ctx: &ExecutionContext,
+        connection: Option<&ConnectionAlias>,
+        config: &ConnectionConfig,
+        sql: &str,
+        mode: MutationMode,
+    ) -> Result<MutationReport> {
+        check_origin(ctx, connection, config)?;
+        let session = Session::open(config, ctx, &self.pools)?;
+        write::mutate(&session, sql, mode).await
     }
 
     async fn describe(

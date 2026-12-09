@@ -1,16 +1,18 @@
 //! Sessão de uma operação: conexão resolvida, política de tabelas compilada e os dois
 //! caminhos até o banco (SQL validado pelo guard e consultas fixas ao catálogo).
 
+use serde_json::Value;
+
 use crate::core::context::ExecutionContext;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{CellValue, ConnectionConfig, PreflightAction, QueryResultSet};
 use crate::db::catalog::CatalogQuery;
 use crate::db::identifiers::{RequestedTable, TableName};
-use crate::db::mysql::MysqlPoolManager;
+use crate::db::mysql::{MutationMode, MutationRun, MysqlPoolManager, PlanCheck};
 use crate::modules::views::check_view_sources;
 use crate::security::preflight::{analyze_plan, judge};
 use crate::security::tables::TablePolicy;
-use crate::security::{GuardDecision, QueryGuard, StatementCategory, TableRef};
+use crate::security::{GuardDecision, MutationDecision, QueryGuard, StatementCategory, TableRef};
 
 /// Contexto compartilhado pelos serviços durante uma chamada.
 pub struct Session<'a> {
@@ -71,8 +73,7 @@ impl<'a> Session<'a> {
 
     /// Estima o custo pelo plano antes de rodar um `SELECT`, conforme o ambiente da conexão.
     async fn preflight(&self, decision: &GuardDecision) -> Result<Vec<String>> {
-        let security = &self.config.security;
-        let action = security.preflight.action_for(self.config.environment);
+        let action = self.preflight_action();
         if action == PreflightAction::Skip || decision.category != StatementCategory::Select {
             return Ok(Vec::new());
         }
@@ -82,19 +83,48 @@ impl<'a> Session<'a> {
             .explain_json(self.config, &decision.effective_sql)
             .await
         {
-            Ok(plan) => plan,
-            Err(DbgateError::DatabaseQueryError { details }) => {
-                return unreadable_plan(action, details);
-            }
+            Ok(plan) => Ok(plan),
+            Err(DbgateError::DatabaseQueryError { details }) => Err(details),
             Err(err) => return Err(err),
         };
-        let Some(report) = analyze_plan(&plan, decision.row_cap) else {
-            return unreadable_plan(
-                action,
-                "plano fora do formato JSON 1 (`explain_json_format_version`)".to_string(),
-            );
+        judge_plan(
+            plan,
+            action,
+            decision.row_cap,
+            self.config.security.max_examined_rows,
+        )
+    }
+
+    fn preflight_action(&self) -> PreflightAction {
+        self.config
+            .security
+            .preflight
+            .action_for(self.config.environment)
+    }
+
+    /// Valida a escrita no Query Guard com o perfil da origem e as colunas protegidas.
+    pub fn validate_mutation(&self, sql: &str) -> Result<MutationDecision> {
+        QueryGuard::validate_mutation(sql, &self.config.security, &self.config.output, self.ctx)
+    }
+
+    /// Executa a escrita aprovada; o preflight, quando ligado, julga o plano lido dentro da
+    /// transação, antes de a escrita rodar.
+    pub async fn execute_mutation(
+        &self,
+        decision: &MutationDecision,
+        mode: MutationMode,
+    ) -> Result<MutationRun> {
+        let action = self.preflight_action();
+        let max_examined_rows = self.config.security.max_examined_rows;
+        // O `UPDATE` não informa linhas produzidas: a estimativa fica sem o desconto do `LIMIT`.
+        let check = |plan| judge_plan(plan, action, None, max_examined_rows);
+        let preflight: Option<PlanCheck<'_>> = match action {
+            PreflightAction::Skip => None,
+            PreflightAction::Warn | PreflightAction::Block => Some(&check),
         };
-        judge(report, action, security.max_examined_rows)
+        self.pools
+            .execute_mutation(self.config, decision, mode, preflight)
+            .await
     }
 
     /// Executa uma consulta fixa ao catálogo.
@@ -129,6 +159,25 @@ impl<'a> Session<'a> {
         self.tables.check(&local_table(&name))?;
         Ok(TableName::confirmed(name))
     }
+}
+
+fn judge_plan(
+    plan: std::result::Result<Value, String>,
+    action: PreflightAction,
+    row_cap: Option<u64>,
+    max_examined_rows: u64,
+) -> Result<Vec<String>> {
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(details) => return unreadable_plan(action, details),
+    };
+    let Some(report) = analyze_plan(&plan, row_cap) else {
+        return unreadable_plan(
+            action,
+            "plano fora do formato JSON 1 (`explain_json_format_version`)".to_string(),
+        );
+    };
+    judge(report, action, max_examined_rows)
 }
 
 /// Em `block`, consulta sem plano legível não roda: o custo ficaria sem teto.

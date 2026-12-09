@@ -59,6 +59,10 @@ pub enum AuditOperation {
     FindUnusedIndexes,
     /// `redundant-indexes` / `find_redundant_indexes`.
     FindRedundantIndexes,
+    /// `mutate` / `run_mutation`: escrita gravada.
+    RunMutation,
+    /// `mutate --dry-run` / `run_mutation` com `dry_run`: escrita executada e desfeita.
+    DryRunMutation,
 }
 
 /// Desfecho de uma operação.
@@ -142,7 +146,7 @@ pub struct AuditRecord {
     /// Código do erro, quando houve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<ErrorCode>,
-    /// Linhas lidas do banco, quando executou.
+    /// Linhas lidas do banco ou, na escrita, afetadas, quando executou.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
     /// Duração total, do pedido à resposta.

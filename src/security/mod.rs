@@ -143,6 +143,10 @@ pub struct MutationDecision {
     pub target: TableRef,
     /// Todas as tabelas físicas citadas, a alterada inclusive.
     pub referenced_tables: Vec<TableRef>,
+    /// Colunas alteradas em linhas que já existem (`SET` do `UPDATE` e `ON DUPLICATE KEY
+    /// UPDATE`): mudar uma chave referenciada dispara `ON UPDATE CASCADE` nas filhas.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub written_columns: Vec<String>,
     /// Teto de linhas afetadas; acima dele a execução desfaz a transação.
     pub max_affected_rows: u64,
     /// `LIMIT` acrescentado como freio, se houver.

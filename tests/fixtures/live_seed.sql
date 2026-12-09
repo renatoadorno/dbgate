@@ -98,3 +98,52 @@ GRANT SELECT, EXECUTE ON sys.* TO 'ops'@'%';
 -- Só os testes usam o `rw`, para provocar espera por trava com duas transações.
 CREATE USER 'rw'@'%' IDENTIFIED BY 'rw-live-pass';
 GRANT SELECT, UPDATE ON app.* TO 'rw'@'%';
+
+-- Escrita (`mutate`): banco à parte, para os testes de escrita não mudarem o que os de leitura
+-- leem. Cada teste usa o seu `bucket` ou a sua tabela, porque rodam em paralelo.
+CREATE DATABASE app_write;
+
+CREATE TABLE app_write.items (
+    id INT PRIMARY KEY,
+    bucket VARCHAR(20) NOT NULL,
+    qty INT NOT NULL DEFAULT 0,
+    note VARCHAR(100) NULL,
+    KEY idx_items_bucket (bucket)
+);
+INSERT INTO app_write.items (id, bucket)
+WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 120)
+SELECT n, 'many' FROM seq;
+INSERT INTO app_write.items (id, bucket) VALUES
+    (201, 'apply'), (202, 'apply'), (203, 'apply'),
+    (301, 'dry'), (302, 'dry'), (303, 'dry'), (304, 'dry'), (305, 'dry'),
+    (501, 'locked'), (601, 'scan');
+
+CREATE TABLE app_write.item_log (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    item_id INT NOT NULL
+);
+CREATE TRIGGER app_write.items_audit AFTER UPDATE ON app_write.items
+    FOR EACH ROW INSERT INTO app_write.item_log (item_id) VALUES (NEW.id);
+
+CREATE TABLE app_write.parents (id INT PRIMARY KEY, label VARCHAR(20) NOT NULL);
+CREATE TABLE app_write.children (
+    id INT PRIMARY KEY,
+    parent_id INT NOT NULL,
+    CONSTRAINT fk_children_parent FOREIGN KEY (parent_id) REFERENCES app_write.parents (id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+);
+INSERT INTO app_write.parents VALUES (1, 'a'), (2, 'b');
+INSERT INTO app_write.children VALUES (1, 1), (2, 1);
+
+CREATE TABLE app_write.legacy (id INT PRIMARY KEY, label VARCHAR(20) NOT NULL) ENGINE = MyISAM;
+INSERT INTO app_write.legacy VALUES (1, 'x');
+CREATE VIEW app_write.items_view AS SELECT id, note FROM app_write.items;
+
+CREATE TABLE app_write.inserts (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    label VARCHAR(20) NOT NULL
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON app_write.* TO 'rw'@'%';
+-- Sem `TRIGGER` na tabela, o `information_schema.TRIGGERS` não mostra o trigger dela.
+GRANT TRIGGER ON app_write.items TO 'rw'@'%';

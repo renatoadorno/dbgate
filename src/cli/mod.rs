@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod conn;
 mod json;
+pub mod mutate;
 pub mod query;
 mod result_output;
 pub mod results;
@@ -54,6 +55,9 @@ pub enum Command {
 
     /// Executa uma consulta SQL de leitura protegida pelo Query Guard.
     Query(query::QueryArgs),
+
+    /// Executa um `INSERT`, `UPDATE` ou `DELETE` com teto de linhas (perfil `safe-write`).
+    Mutate(mutate::MutateArgs),
 
     /// Lê por blocos ou limpa resultados que passaram do orçamento inline.
     Results(results::ResultsArgs),
@@ -120,6 +124,10 @@ pub async fn run() -> CliOutcome {
         }
         Command::Query(args) => match keyring_gateway() {
             Ok(gateway) => query::execute(args, &gateway, &ctx, output_mode).await,
+            Err(err) => Err(err),
+        },
+        Command::Mutate(args) => match keyring_gateway() {
+            Ok(gateway) => mutate::execute(args, &gateway, &ctx, output_mode).await,
             Err(err) => Err(err),
         },
         Command::Results(args) => results::execute(args, output_mode),
