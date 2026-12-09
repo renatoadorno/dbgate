@@ -39,6 +39,7 @@ fn static_connection_hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::InvalidInput
         | ErrorCode::ConnectionAlreadyExists
         | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::ProdWriteBlocked
         | ErrorCode::ProdFallbackBlocked
         | ErrorCode::KeyringError
         | ErrorCode::SerializationError
@@ -136,6 +137,7 @@ fn static_guard_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::ConnectionAlreadyExists
         | ErrorCode::NoDefaultConnection
         | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::ProdWriteBlocked
         | ErrorCode::ProdFallbackBlocked
         | ErrorCode::KeyringUnavailable
         | ErrorCode::KeyringError
@@ -182,6 +184,7 @@ fn static_output_hint(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::ConnectionAlreadyExists
         | ErrorCode::NoDefaultConnection
         | ErrorCode::ProdDefaultBlocked
+        | ErrorCode::ProdWriteBlocked
         | ErrorCode::ProdFallbackBlocked
         | ErrorCode::KeyringUnavailable
         | ErrorCode::KeyringError

@@ -98,7 +98,7 @@ fn render_unreadable(entries: &[UnreadableConnection]) {
 
 fn render_summary_table(summaries: &[ConnectionSummary]) {
     println!(
-        "{:<20} {:<9} {:<12} {:<15} {:<24} {}",
+        "{:<20} {:<9} {:<20} {:<15} {:<24} {}",
         "APELIDO".bold(),
         "AMBIENTE".bold(),
         "PERFIL".bold(),
@@ -117,10 +117,10 @@ fn render_summary_table(summaries: &[ConnectionSummary]) {
         let address = format!("{}:{}", item.host, item.port);
 
         println!(
-            "{:<20} {:<9} {:<12} {:<15} {:<24} {}",
+            "{:<20} {:<9} {:<20} {:<15} {:<24} {}",
             alias_label,
             env_label,
-            item.profile,
+            profile_label(item),
             item.tls_mode,
             item.database,
             address.dimmed()
@@ -128,6 +128,17 @@ fn render_summary_table(summaries: &[ConnectionSummary]) {
     }
 
     println!("\n{}", "* indica a conexão padrão.".dimmed());
+    println!(
+        "{}",
+        "PERFIL mostra `cli/mcp` quando os perfis da CLI e do MCP diferem.".dimmed()
+    );
+}
+
+fn profile_label(item: &ConnectionSummary) -> String {
+    if item.profile == item.mcp_profile {
+        return item.profile.to_string();
+    }
+    format!("{}/{}", item.profile, item.mcp_profile)
 }
 
 /// Exibe todos os detalhes de uma conexão sem expor a senha.
@@ -182,6 +193,15 @@ fn render_show_policies(view: &ConnectionView) {
             "ativo"
         } else {
             "estrito"
+        }
+    );
+    println!(
+        "  Escrita:             teto_linhas_afetadas={} | delete={}",
+        view.security.max_affected_rows,
+        if view.security.allow_delete {
+            "liberado"
+        } else {
+            "bloqueado"
         }
     );
     println!(

@@ -26,7 +26,7 @@ use crate::cli::conn::wizard::{edit_interactively, run_add_wizard};
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{
     ConnectionAlias, ConnectionConfig, ConnectionDraft, DatabaseName, DbUser, DefaultAssignment,
-    Environment, Host, HostDisplay, OutputMode, PoolConfig, ProdDefaultPolicy,
+    Environment, Host, HostDisplay, OutputMode, PoolConfig, ProdDefaultPolicy, ProdWritePolicy,
 };
 use crate::db::diagnostics;
 use crate::secrets::uri::parse_mysql_uri;
@@ -236,7 +236,8 @@ async fn handle_edit<S: SecretStore>(
     let alias = ConnectionAlias::parse(&args.alias)?;
     let existing = repo.get(&alias)?;
     let should_test = args.test;
-    let prod_policy = ProdDefaultPolicy::from_allow_flag(args.allow_prod_default);
+    let prod_default = ProdDefaultPolicy::from_allow_flag(args.allow_prod_default);
+    let prod_write = ProdWritePolicy::from_allow_flag(args.allow_prod_write);
 
     let updated = if args.has_direct_changes() {
         args.apply_to(existing)?
@@ -258,7 +259,7 @@ async fn handle_edit<S: SecretStore>(
         }
     }
 
-    repo.update(updated, prod_policy)?;
+    repo.update(updated, prod_default, prod_write)?;
     let message = format!("Conexão \"{alias}\" atualizada no cofre do sistema.");
     render_status(StatusKind::Updated, &alias, message, None, output_mode)
 }

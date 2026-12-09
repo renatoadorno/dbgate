@@ -77,6 +77,10 @@ impl EditArgs {
         };
 
         SecurityPolicy {
+            profile: self.profile.unwrap_or(existing.profile),
+            mcp_profile: self.mcp_profile.unwrap_or(existing.mcp_profile),
+            max_affected_rows: self.max_affected_rows.unwrap_or(existing.max_affected_rows),
+            allow_delete: self.allow_delete.unwrap_or(existing.allow_delete),
             max_rows: self.max_rows.unwrap_or(existing.max_rows),
             auto_limit: self.auto_limit.unwrap_or(existing.auto_limit),
             preflight: self.preflight.unwrap_or(existing.preflight),

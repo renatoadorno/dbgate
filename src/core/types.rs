@@ -391,6 +391,23 @@ impl ProdDefaultPolicy {
     }
 }
 
+/// Autorização para ampliar a escrita numa conexão `prod`: perfil de escrita, `DELETE` ou teto
+/// de linhas afetadas maior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProdWritePolicy {
+    /// Recusa ampliar a escrita em `prod` (padrão seguro).
+    Deny,
+    /// Permite ampliar a escrita em `prod`.
+    Allow,
+}
+
+impl ProdWritePolicy {
+    /// Constrói a política a partir da flag `--allow-prod-write`.
+    pub fn from_allow_flag(allow: bool) -> Self {
+        if allow { Self::Allow } else { Self::Deny }
+    }
+}
+
 /// Comportamento de atribuição da conexão padrão ao cadastrar uma nova conexão.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultAssignment {
@@ -508,11 +525,12 @@ pub enum SecurityProfile {
     /// Permite apenas leituras e inspeção segura.
     #[default]
     Readonly,
-    /// Permite mutações controladas (previsto para a Fase 5 / v1.1).
+    /// Leitura mais `INSERT` e `UPDATE` com teto de linhas; `DELETE` só com `allow_delete`.
     SafeWrite,
-    /// Permite operações controladas de manutenção (previsto para a Fase 5 / v1.1).
+    /// Leitura mais `OPTIMIZE TABLE` e `KILL QUERY`, sem escrita de dados.
     Maintenance,
-    /// Perfil customizado por regras granulares.
+    /// Reservado para regras granulares; ainda não existe, e a CLI não o aceita.
+    #[value(skip)]
     Custom,
 }
 

@@ -7,7 +7,8 @@ use crate::core::constants::{
     DEFAULT_QUERY_TIMEOUT_MS,
 };
 use crate::core::model::{
-    DefaultAssignment, Environment, PoolConfig, PreflightMode, ProdDefaultPolicy, TlsMode,
+    DefaultAssignment, Environment, PoolConfig, PreflightMode, ProdDefaultPolicy, SecurityProfile,
+    TlsMode,
 };
 
 /// Argumentos do comando `dbgate conn`.
@@ -345,9 +346,29 @@ pub struct EditArgs {
     #[arg(long)]
     pub max_examined_rows: Option<u64>,
 
+    /// Perfil das chamadas da CLI: `readonly`, `safe-write` (escrita com teto de linhas) ou `maintenance` (`optimize` e `kill`).
+    #[arg(long, value_enum)]
+    pub profile: Option<SecurityProfile>,
+
+    /// Perfil das chamadas do servidor MCP, ou seja, dos agentes.
+    #[arg(long, value_enum)]
+    pub mcp_profile: Option<SecurityProfile>,
+
+    /// Teto de linhas afetadas por escrita; acima dele a escrita é desfeita.
+    #[arg(long)]
+    pub max_affected_rows: Option<u64>,
+
+    /// Libera `DELETE` no perfil `safe-write`; `--allow-delete false` volta a bloquear.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+    pub allow_delete: Option<bool>,
+
     /// Autoriza explicitamente que a conexão padrão passe a ser `prod`.
     #[arg(long)]
     pub allow_prod_default: bool,
+
+    /// Autoriza ampliar a escrita numa conexão `prod`: perfil de escrita ou manutenção, `DELETE` ou teto de linhas afetadas maior.
+    #[arg(long)]
+    pub allow_prod_write: bool,
 
     /// Testa a conexão atualizada antes de salvar no cofre.
     #[arg(long)]
@@ -382,6 +403,10 @@ impl EditArgs {
             || self.clear_deny_tables
             || self.preflight.is_some()
             || self.max_examined_rows.is_some()
+            || self.profile.is_some()
+            || self.mcp_profile.is_some()
+            || self.max_affected_rows.is_some()
+            || self.allow_delete.is_some()
     }
 }
 

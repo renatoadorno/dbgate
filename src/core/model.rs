@@ -15,7 +15,8 @@ use crate::core::context::ExecutionSource;
 pub use crate::core::types::{
     ConnectionAlias, DatabaseName, DbUser, DefaultAssignment, DefaultStatus, DriverKind,
     Environment, Host, HostDisplay, OutputFormat, OutputMode, PreflightAction, PreflightMode,
-    ProdDefaultPolicy, RedactionAction, SecretString, SecurityProfile, TlsMode, ValuePattern,
+    ProdDefaultPolicy, ProdWritePolicy, RedactionAction, SecretString, SecurityProfile, TlsMode,
+    ValuePattern,
 };
 
 /// Regra de redação para colunas cujos nomes casam com o padrão glob.

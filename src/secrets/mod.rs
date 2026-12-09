@@ -1,6 +1,7 @@
 //! Armazenamento seguro de conexões exclusivamente no cofre do sistema operacional.
 
 pub mod keyring_store;
+mod prod_write;
 pub mod uri;
 
 use std::collections::HashMap;
@@ -16,7 +17,8 @@ use crate::core::error::{DbgateError, Result};
 use crate::core::model::{
     ConnectionAlias, ConnectionConfig, ConnectionListing, ConnectionView, DatabaseName, DbUser,
     DefaultAssignment, DefaultStatus, DriverKind, Environment, Host, HostDisplay, OutputPolicy,
-    PoolConfig, ProdDefaultPolicy, SecretString, SecurityPolicy, TlsMode, UnreadableConnection,
+    PoolConfig, ProdDefaultPolicy, ProdWritePolicy, SecretString, SecurityPolicy, SecurityProfile,
+    TlsMode, UnreadableConnection,
 };
 
 /// Nome do serviço registrado no cofre do sistema operacional.
@@ -220,6 +222,22 @@ pub fn validate_connection(config: &ConnectionConfig) -> Result<()> {
         ));
     }
 
+    if config.security.max_affected_rows == 0 {
+        return Err(DbgateError::invalid_input(
+            "`max_affected_rows` deve ser maior que zero.",
+            Some("Para não escrever, deixe a conexão no perfil `readonly`."),
+        ));
+    }
+
+    for profile in [config.security.profile, config.security.mcp_profile] {
+        if profile == SecurityProfile::Custom {
+            return Err(DbgateError::invalid_input(
+                "O perfil `custom` ainda não existe.",
+                Some("Use `readonly`, `safe-write` ou `maintenance`."),
+            ));
+        }
+    }
+
     if config.security.max_examined_rows == 0 {
         return Err(DbgateError::invalid_input(
             "`max_examined_rows` deve ser maior que zero.",
@@ -280,17 +298,24 @@ impl<S: SecretStore> ConnectionRepository<S> {
         self.save_index(&index)
     }
 
-    /// Atualiza uma conexão existente preservando `created_at`; a conexão padrão só passa a
-    /// ser `prod` com a política de produção autorizada.
-    pub fn update(&self, config: ConnectionConfig, prod_policy: ProdDefaultPolicy) -> Result<()> {
+    /// Atualiza uma conexão existente preservando `created_at`. A conexão padrão só passa a
+    /// ser `prod` com `prod_default` autorizada, e a escrita numa `prod` só se amplia com
+    /// `prod_write` autorizada.
+    pub fn update(
+        &self,
+        config: ConnectionConfig,
+        prod_default: ProdDefaultPolicy,
+        prod_write: ProdWritePolicy,
+    ) -> Result<()> {
         validate_connection(&config)?;
 
         let mut index = self.load_index()?;
         if index.default_alias.as_ref() == Some(&config.alias) {
-            ensure_prod_default_allowed(&config, prod_policy)?;
+            ensure_prod_default_allowed(&config, prod_default)?;
         }
 
         let existing = self.get(&config.alias)?;
+        prod_write::ensure_prod_write_allowed(&existing, &config, prod_write)?;
         let config = ConnectionConfig {
             created_at: existing.created_at,
             updated_at: Utc::now(),
@@ -599,7 +624,7 @@ mod tests {
             password: SecretString::new("rotated-pass"),
             ..loaded
         };
-        repo.update(edited, ProdDefaultPolicy::Deny)
+        repo.update(edited, ProdDefaultPolicy::Deny, ProdWritePolicy::Deny)
             .expect("deveria atualizar");
 
         let reloaded = repo.get(&alias).expect("deveria reler");

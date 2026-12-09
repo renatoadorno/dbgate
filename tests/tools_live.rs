@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use dbgate::core::context::ExecutionContext;
 use dbgate::core::error::{ErrorCode, Result};
-use dbgate::core::model::{ConnectionConfig, Environment, PreflightMode, ProdDefaultPolicy};
+use dbgate::core::model::{
+    ConnectionConfig, Environment, PreflightMode, ProdDefaultPolicy, ProdWritePolicy,
+};
 use dbgate::modules::{TableListing, ToolRequest};
 use dbgate::output::ResultEnvelope;
 use dbgate::security::audit::{AuditDecision, AuditLog, AuditOperation};
@@ -1001,7 +1003,7 @@ async fn edited_connection_takes_effect_in_a_running_server() {
     );
     live.gateway
         .repository()
-        .update(edited, ProdDefaultPolicy::Deny)
+        .update(edited, ProdDefaultPolicy::Deny, ProdWritePolicy::Deny)
         .expect("`conn edit` com o servidor aberto");
     let after = live.gateway.run(&ctx, None, &who).await;
     live.gateway.close().await;

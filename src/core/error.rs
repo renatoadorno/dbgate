@@ -25,6 +25,8 @@ pub enum ErrorCode {
     NoDefaultConnection,
     /// Tentativa de definir conexão de produção como padrão sem confirmação explícita.
     ProdDefaultBlocked,
+    /// Tentativa de ampliar a escrita numa conexão de produção sem confirmação explícita.
+    ProdWriteBlocked,
     /// Chamada MCP sem conexão que cairia na conexão padrão de produção.
     ProdFallbackBlocked,
     /// Cofre de credenciais do sistema operacional indisponível.
@@ -136,6 +138,7 @@ impl ErrorCode {
             | Self::ConnectionAlreadyExists
             | Self::NoDefaultConnection
             | Self::ProdDefaultBlocked
+            | Self::ProdWriteBlocked
             | Self::KeyringUnavailable
             | Self::KeyringError
             | Self::SerializationError
@@ -221,6 +224,15 @@ pub enum DbgateError {
     ProdDefaultBlocked {
         /// Apelido da conexão de produção.
         alias: String,
+    },
+
+    /// Perfil de escrita, `DELETE` ou teto maior em `prod` só com `--allow-prod-write`.
+    #[error("A conexão \"{alias}\" é de produção (prod): {change} exige confirmação explícita.")]
+    ProdWriteBlocked {
+        /// Apelido da conexão de produção.
+        alias: String,
+        /// A mudança que amplia a escrita, em texto.
+        change: String,
     },
 
     /// O agente precisa nomear a conexão de produção; a padrão não vale por omissão.
@@ -541,6 +553,7 @@ impl DbgateError {
             Self::ConnectionAlreadyExists { .. } => ErrorCode::ConnectionAlreadyExists,
             Self::NoDefaultConnection => ErrorCode::NoDefaultConnection,
             Self::ProdDefaultBlocked { .. } => ErrorCode::ProdDefaultBlocked,
+            Self::ProdWriteBlocked { .. } => ErrorCode::ProdWriteBlocked,
             Self::ProdFallbackBlocked { .. } => ErrorCode::ProdFallbackBlocked,
             Self::KeyringUnavailable { .. } => ErrorCode::KeyringUnavailable,
             Self::KeyringError { .. } => ErrorCode::KeyringError,
@@ -598,6 +611,9 @@ impl DbgateError {
             )),
             Self::ProdDefaultBlocked { .. } => {
                 Some("Se tiver certeza, repita o comando com `--allow-prod-default`.".to_string())
+            }
+            Self::ProdWriteBlocked { .. } => {
+                Some("Se tiver certeza, repita o comando com `--allow-prod-write`.".to_string())
             }
             Self::ProdFallbackBlocked { alias } => Some(format!(
                 "Passe `connection: \"{alias}\"` na tool ou trave o servidor com `dbgate mcp --connection {alias}`."

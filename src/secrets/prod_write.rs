@@ -1,0 +1,181 @@
+//! Trava de produção da escrita: numa conexão `prod`, a edição que amplia o que pode ser
+//! escrito exige `--allow-prod-write`. Reduzir (voltar a `readonly`, desligar o `DELETE`,
+//! baixar o teto) nunca exige.
+
+use crate::core::context::ExecutionSource;
+use crate::core::error::{DbgateError, Result};
+use crate::core::model::{ConnectionConfig, Environment, ProdWritePolicy, SecurityProfile};
+
+/// Falha quando `updated` amplia a escrita de uma conexão `prod` sem a política autorizada.
+pub(super) fn ensure_prod_write_allowed(
+    existing: &ConnectionConfig,
+    updated: &ConnectionConfig,
+    policy: ProdWritePolicy,
+) -> Result<()> {
+    if policy == ProdWritePolicy::Allow {
+        return Ok(());
+    }
+    let Some(change) = widened_write(existing, updated) else {
+        return Ok(());
+    };
+    Err(DbgateError::ProdWriteBlocked {
+        alias: updated.alias.to_string(),
+        change,
+    })
+}
+
+/// Descreve a primeira mudança que amplia a escrita em `prod`, se houver.
+fn widened_write(existing: &ConnectionConfig, updated: &ConnectionConfig) -> Option<String> {
+    if updated.environment != Environment::Prod {
+        return None;
+    }
+    // Conexão que passa a ser `prod` leva junto o que já escrevia: conta tudo como novo.
+    let was_prod = existing.environment == Environment::Prod;
+
+    for (source, origin) in [(ExecutionSource::Cli, "CLI"), (ExecutionSource::Mcp, "MCP")] {
+        let profile = updated.security.effective_profile(source);
+        let before = existing.security.effective_profile(source);
+        if profile != SecurityProfile::Readonly && (!was_prod || profile != before) {
+            return Some(format!("o perfil `{profile}` para a {origin}"));
+        }
+    }
+
+    if !writes_data(updated) {
+        return None;
+    }
+    if updated.security.allow_delete && (!was_prod || !existing.security.allow_delete) {
+        return Some("liberar `DELETE`".to_string());
+    }
+    if updated.security.max_affected_rows > existing.security.max_affected_rows {
+        return Some(format!(
+            "subir o teto de linhas afetadas de {} para {}",
+            existing.security.max_affected_rows, updated.security.max_affected_rows
+        ));
+    }
+    None
+}
+
+fn writes_data(config: &ConnectionConfig) -> bool {
+    config.security.profile == SecurityProfile::SafeWrite
+        || config.security.mcp_profile == SecurityProfile::SafeWrite
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::constants::DEFAULT_MYSQL_PORT;
+    use crate::core::error::ErrorCode;
+    use crate::core::model::{
+        ConnectionAlias, ConnectionDraft, DatabaseName, DbUser, Host, PoolConfig, SecretString,
+        TlsMode,
+    };
+
+    fn connection(environment: Environment) -> ConnectionConfig {
+        ConnectionConfig::from_draft(ConnectionDraft {
+            alias: ConnectionAlias::parse("main").expect("alias válido"),
+            display_name: None,
+            description: None,
+            environment,
+            host: Host::parse("db.example.internal").expect("host válido"),
+            port: DEFAULT_MYSQL_PORT,
+            user: DbUser::parse("app").expect("usuário válido"),
+            password: SecretString::new("pass"),
+            database: DatabaseName::parse("app").expect("banco válido"),
+            charset: None,
+            tls_mode: Some(TlsMode::Required),
+            ca_cert_path: None,
+            pool: PoolConfig::default(),
+        })
+    }
+
+    fn writer(environment: Environment) -> ConnectionConfig {
+        let mut config = connection(environment);
+        config.security.profile = SecurityProfile::SafeWrite;
+        config
+    }
+
+    fn denied(existing: &ConnectionConfig, updated: &ConnectionConfig) -> Option<String> {
+        let result = ensure_prod_write_allowed(existing, updated, ProdWritePolicy::Deny);
+        let allowed = ensure_prod_write_allowed(existing, updated, ProdWritePolicy::Allow);
+        assert!(allowed.is_ok(), "`Allow` sempre libera");
+        match result {
+            Ok(()) => None,
+            Err(err) => {
+                assert_eq!(err.code(), ErrorCode::ProdWriteBlocked);
+                Some(err.to_string())
+            }
+        }
+    }
+
+    #[test]
+    fn granting_a_write_profile_on_prod_needs_the_flag() {
+        let prod = connection(Environment::Prod);
+
+        let cli = ConnectionConfig {
+            security: writer(Environment::Prod).security,
+            ..prod.clone()
+        };
+        let mut mcp = prod.clone();
+        mcp.security.mcp_profile = SecurityProfile::Maintenance;
+
+        let cli_err = denied(&prod, &cli).expect("perfil de escrita na CLI");
+        assert!(cli_err.contains("`safe-write` para a CLI"), "{cli_err}");
+        let mcp_err = denied(&prod, &mcp).expect("perfil de manutenção no MCP");
+        assert!(mcp_err.contains("`maintenance` para a MCP"), "{mcp_err}");
+    }
+
+    #[test]
+    fn becoming_prod_with_a_write_profile_needs_the_flag() {
+        let staging = writer(Environment::Staging);
+        let promoted = ConnectionConfig {
+            environment: Environment::Prod,
+            ..staging.clone()
+        };
+
+        assert!(denied(&staging, &promoted).is_some());
+    }
+
+    #[test]
+    fn delete_and_a_higher_ceiling_on_prod_need_the_flag() {
+        let prod = writer(Environment::Prod);
+        let mut deletes = prod.clone();
+        deletes.security.allow_delete = true;
+        let mut higher = prod.clone();
+        higher.security.max_affected_rows = prod.security.max_affected_rows + 1;
+
+        assert!(denied(&prod, &deletes).is_some_and(|err| err.contains("`DELETE`")));
+        assert!(denied(&prod, &higher).is_some_and(|err| err.contains("teto")));
+    }
+
+    #[test]
+    fn narrowing_or_unrelated_edits_pass_without_the_flag() {
+        let prod = writer(Environment::Prod);
+        let mut readonly = prod.clone();
+        readonly.security.profile = SecurityProfile::Readonly;
+        let mut lower = prod.clone();
+        lower.security.max_affected_rows = 1;
+        let renamed = ConnectionConfig {
+            description: "outra".to_string(),
+            ..prod.clone()
+        };
+        let mut maintenance = connection(Environment::Prod);
+        maintenance.security.profile = SecurityProfile::Maintenance;
+        let mut maintenance_ceiling = maintenance.clone();
+        maintenance_ceiling.security.max_affected_rows += 1;
+
+        assert_eq!(denied(&prod, &readonly), None);
+        assert_eq!(denied(&prod, &lower), None);
+        assert_eq!(denied(&prod, &renamed), None);
+        assert_eq!(denied(&maintenance, &maintenance_ceiling), None);
+    }
+
+    #[test]
+    fn other_environments_are_not_locked() {
+        let dev = connection(Environment::Dev);
+        let mut opened = writer(Environment::Dev);
+        opened.security.allow_delete = true;
+        opened.security.max_affected_rows = 10_000;
+
+        assert_eq!(denied(&dev, &opened), None);
+    }
+}
