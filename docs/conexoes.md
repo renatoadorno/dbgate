@@ -66,7 +66,7 @@ Toda conexão nasce `readonly`. Libere escrita ou manutenção só onde precisa,
 dbgate conn edit local-dev --profile safe-write --mcp-profile safe-write --max-affected-rows 20
 ```
 
-**Produção.** Numa conexão `prod`, ampliar a escrita exige `--allow-prod-write`: dar um perfil de escrita ou manutenção, ligar o `DELETE` ou subir o teto. Vale também para a conexão que passa a ser `prod` (`--env prod`) com escrita já liberada. Reduzir nunca exige a flag. Sem ela, a edição é recusada com `PROD_WRITE_BLOCKED`.
+**Produção.** Numa conexão `prod`, ampliar a escrita exige `--allow-prod-write`: dar um perfil de escrita ou manutenção, ligar o `DELETE` ou subir o teto. Vale também para a conexão que passa a ser `prod` (`--env prod`) com perfil de escrita, `DELETE` ou teto acima do padrão. Reduzir nunca exige a flag. Sem ela, a edição é recusada com `PROD_WRITE_BLOCKED`.
 
 ```sh
 dbgate conn edit prod-ops --profile maintenance --allow-prod-write

@@ -2,6 +2,7 @@
 //! escrito exige `--allow-prod-write`. Reduzir (voltar a `readonly`, desligar o `DELETE`,
 //! baixar o teto) nunca exige.
 
+use crate::core::constants::DEFAULT_MAX_AFFECTED_ROWS;
 use crate::core::context::ExecutionSource;
 use crate::core::error::{DbgateError, Result};
 use crate::core::model::{ConnectionConfig, Environment, ProdWritePolicy, SecurityProfile};
@@ -25,11 +26,14 @@ pub(super) fn ensure_prod_write_allowed(
 }
 
 /// Descreve a primeira mudança que amplia a escrita em `prod`, se houver.
+///
+/// A conexão que passa a ser `prod` leva junto o que já escrevia, então tudo conta como novo e
+/// o teto é medido contra o padrão. `DELETE` e teto contam em qualquer perfil, porque ficam
+/// armados para uma troca de perfil futura.
 fn widened_write(existing: &ConnectionConfig, updated: &ConnectionConfig) -> Option<String> {
     if updated.environment != Environment::Prod {
         return None;
     }
-    // Conexão que passa a ser `prod` leva junto o que já escrevia: conta tudo como novo.
     let was_prod = existing.environment == Environment::Prod;
 
     for (source, origin) in [(ExecutionSource::Cli, "CLI"), (ExecutionSource::Mcp, "MCP")] {
@@ -40,15 +44,18 @@ fn widened_write(existing: &ConnectionConfig, updated: &ConnectionConfig) -> Opt
         }
     }
 
-    // Vale em qualquer perfil: deixar `DELETE` ou teto armados para uma troca de perfil futura
-    // também amplia a escrita, e a recusa precisa citar a mudança que a amplia.
     if updated.security.allow_delete && (!was_prod || !existing.security.allow_delete) {
         return Some("liberar `DELETE`".to_string());
     }
-    if updated.security.max_affected_rows > existing.security.max_affected_rows {
+    let ceiling = if was_prod {
+        existing.security.max_affected_rows
+    } else {
+        DEFAULT_MAX_AFFECTED_ROWS
+    };
+    if updated.security.max_affected_rows > ceiling {
         return Some(format!(
-            "subir o teto de linhas afetadas de {} para {}",
-            existing.security.max_affected_rows, updated.security.max_affected_rows
+            "subir o teto de linhas afetadas de {ceiling} para {}",
+            updated.security.max_affected_rows
         ));
     }
     None
@@ -127,6 +134,26 @@ mod tests {
         };
 
         assert!(denied(&staging, &promoted).is_some());
+    }
+
+    #[test]
+    fn becoming_prod_with_delete_or_a_raised_ceiling_needs_the_flag() {
+        let mut deletes = connection(Environment::Dev);
+        deletes.security.allow_delete = true;
+        let mut raised = connection(Environment::Dev);
+        raised.security.max_affected_rows = 10_000;
+        let mut modest = connection(Environment::Dev);
+        modest.security.max_affected_rows = DEFAULT_MAX_AFFECTED_ROWS;
+        let promote = |config: &ConnectionConfig| ConnectionConfig {
+            environment: Environment::Prod,
+            ..config.clone()
+        };
+
+        assert!(denied(&deletes, &promote(&deletes)).is_some_and(|err| err.contains("`DELETE`")));
+        assert!(
+            denied(&raised, &promote(&raised)).is_some_and(|err| err.contains("50 para 10000"))
+        );
+        assert_eq!(denied(&modest, &promote(&modest)), None);
     }
 
     #[test]
