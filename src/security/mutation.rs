@@ -222,6 +222,8 @@ fn verify_rewritten_mutation(
     Ok(())
 }
 
+/// Aceita `INSERT ... VALUES`, `INSERT ... SELECT` e `INSERT ... SET col = valor`, que grava uma
+/// linha. Do `ON ...`, só o `ON DUPLICATE KEY UPDATE` é do MySQL.
 fn insert_shape(insert: &Insert, ceiling: Ceiling) -> Result<Shape> {
     let Insert {
         insert_token: _,
@@ -283,7 +285,6 @@ fn insert_shape(insert: &Insert, ceiling: Ceiling) -> Result<Shape> {
     let has_upsert = match on {
         None => false,
         Some(OnInsert::DuplicateKeyUpdate(_)) => true,
-        // `ON CONFLICT` e o que mais o `sqlparser` acrescentar não são do MySQL.
         Some(_) => return Err(foreign_syntax("INSERT")),
     };
     let target = match table {
@@ -295,7 +296,6 @@ fn insert_shape(insert: &Insert, ceiling: Ceiling) -> Result<Shape> {
     };
 
     let limit_edit = match (source, assignments.is_empty()) {
-        // `INSERT ... SET col = valor` grava uma linha.
         (None, false) => None,
         (Some(query), true) => insert_source_limit(query, has_upsert, ceiling)?,
         (None, true) | (Some(_), false) => return Err(foreign_syntax("INSERT")),
@@ -366,10 +366,7 @@ fn update_shape(update: &Update, ceiling: Ceiling) -> Result<Shape> {
         || output.is_some()
         || or.is_some()
         || settings.is_some();
-    let has_tuple_target = assignments
-        .iter()
-        .any(|assignment| matches!(assignment.target, AssignmentTarget::Tuple(_)));
-    if has_foreign_clause || has_tuple_target {
+    if has_foreign_clause || has_tuple_target(assignments) {
         return Err(foreign_syntax("UPDATE"));
     }
 
@@ -377,6 +374,16 @@ fn update_shape(update: &Update, ceiling: Ceiling) -> Result<Shape> {
     require_row_filter("UPDATE", selection.as_ref())?;
     let limit_edit = dml_limit(limit.as_ref(), ceiling)?;
     Ok(Shape { target, limit_edit })
+}
+
+fn has_tuple_target(assignments: &[Assignment]) -> bool {
+    for assignment in assignments {
+        match assignment.target {
+            AssignmentTarget::Tuple(_) => return true,
+            AssignmentTarget::ColumnName(_) => {}
+        }
+    }
+    false
 }
 
 fn delete_shape(delete: &Delete, ceiling: Ceiling) -> Result<Shape> {
@@ -465,10 +472,14 @@ fn check_requested_limit(limit: Option<&Expr>, ceiling: Ceiling) -> Result<()> {
 }
 
 fn is_dml_body(body: &SetExpr) -> bool {
-    matches!(
-        body,
-        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_)
-    )
+    match body {
+        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => true,
+        SetExpr::Select(_)
+        | SetExpr::Query(_)
+        | SetExpr::SetOperation { .. }
+        | SetExpr::Values(_)
+        | SetExpr::Table(_) => false,
+    }
 }
 
 fn not_a_mutation(category: StatementCategory, statement: &Statement) -> DbgateError {

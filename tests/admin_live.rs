@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use dbgate::core::context::ExecutionContext;
 use dbgate::core::error::{ErrorCode, Result};
 use dbgate::core::model::{ConnectionAlias, ConnectionConfig, DatabaseName, SecurityProfile};
-use dbgate::modules::{KillReport, KillScope, OptimizeReport};
+use dbgate::modules::{KillReport, KillScope, OptimizeMessage, OptimizeReport};
 use dbgate::security::audit::{AuditDecision, AuditLog, AuditOperation};
 use sqlx::Connection;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
@@ -54,6 +54,15 @@ fn unreachable(adjust: impl FnOnce(&mut ConnectionConfig)) -> TestGateway {
 
 fn alias() -> ConnectionAlias {
     ConnectionAlias::parse(ALIAS).expect("apelido válido")
+}
+
+fn mentions(warnings: &[String], text: &str) -> bool {
+    for warning in warnings {
+        if warning.contains(text) {
+            return true;
+        }
+    }
+    false
 }
 
 async fn kill(
@@ -145,12 +154,13 @@ async fn the_agent_only_interrupts_queries() {
     assert_eq!(locked.code(), ErrorCode::BlockedProfile, "{locked}");
 }
 
+/// O `SLEEP` vai pelo protocolo texto, para o processo aparecer como `Query` (consulta
+/// preparada sairia `Execute`), e precisa estar em curso quando o `KILL QUERY` chegar.
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn kill_query_stops_the_statement_and_keeps_the_session() {
     let live = rw(|_| {});
     let (mut sleeper, id) = raw_rw().await;
-    // Protocolo texto: o processo aparece como `Query`; consulta preparada sairia `Execute`.
     let running = tokio::spawn(async move {
         let started = Instant::now();
         let _ = sqlx::raw_sql("SELECT SLEEP(20)")
@@ -158,7 +168,6 @@ async fn kill_query_stops_the_statement_and_keeps_the_session() {
             .await;
         (sleeper, started.elapsed())
     });
-    // A consulta precisa estar em curso quando o `KILL QUERY` chegar.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let report = kill(&live, &ExecutionContext::cli(), id, KillScope::Query)
@@ -202,11 +211,7 @@ async fn connection_kill_drops_the_session_and_idle_query_kill_warns() {
     .expect("`KILL` da sessão pela CLI");
 
     assert_eq!(query.command.as_deref(), Some("Sleep"));
-    assert!(
-        query.warnings.iter().any(|w| w.contains("ociosa")),
-        "{:?}",
-        query.warnings
-    );
+    assert!(mentions(&query.warnings, "ociosa"), "{:?}", query.warnings);
     assert_eq!(session.scope, KillScope::Connection);
     assert!(session.warnings.is_empty(), "{:?}", session.warnings);
     sqlx::query("SELECT 1")
@@ -222,10 +227,10 @@ async fn connection_kill_drops_the_session_and_idle_query_kill_warns() {
     );
 }
 
+/// O `ops` tem `PROCESS` e enxerga o agendador de eventos; a recusa vem antes do `KILL`.
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn kill_refuses_server_threads_and_unknown_ids() {
-    // O `ops` tem `PROCESS` e enxerga o agendador de eventos; a recusa vem antes do `KILL`.
     let ops = maintainer(
         Endpoint::live("DBGATE_LIVE_OPS_USER", "DBGATE_LIVE_OPS_PASSWORD"),
         |_| {},
@@ -271,15 +276,14 @@ async fn optimize_rebuilds_tables_and_refuses_views_and_denied_ones() {
         .await
         .expect_err("tabela negada pela política");
 
+    let mut rebuilt = false;
+    for OptimizeMessage { kind, text } in &innodb.messages {
+        if kind == "status" && text == "OK" {
+            rebuilt = true;
+        }
+    }
     assert_eq!(innodb.engine.as_deref(), Some("InnoDB"));
-    assert!(
-        innodb
-            .messages
-            .iter()
-            .any(|m| m.kind == "status" && m.text == "OK"),
-        "{:?}",
-        innodb.messages
-    );
+    assert!(rebuilt, "{:?}", innodb.messages);
     assert_eq!(innodb.warnings.len(), 1, "aviso do custo em InnoDB");
     assert!(myisam.warnings.is_empty(), "{:?}", myisam.warnings);
     assert_eq!(view.code(), ErrorCode::InvalidInput, "{view}");

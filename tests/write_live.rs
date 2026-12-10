@@ -41,6 +41,15 @@ async fn mutate(live: &TestGateway, sql: &str, mode: MutationMode) -> Result<Mut
     report
 }
 
+fn mentions(warnings: &[String], text: &str) -> bool {
+    for warning in warnings {
+        if warning.contains(text) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Conexão fora do dbgate, para conferir o que ficou gravado.
 async fn raw() -> MySqlConnection {
     let endpoint = Endpoint::live("DBGATE_LIVE_RW_USER", "DBGATE_LIVE_RW_PASSWORD");
@@ -89,7 +98,7 @@ async fn update_within_the_ceiling_commits_with_brake_and_trigger_warning() {
         "UPDATE items SET qty = qty + 1 WHERE bucket = 'apply' LIMIT 51"
     );
     assert!(
-        report.warnings.iter().any(|w| w.contains("items_audit")),
+        mentions(&report.warnings, "items_audit"),
         "aviso do trigger: {:?}",
         report.warnings
     );
@@ -182,6 +191,7 @@ async fn cascading_foreign_keys_are_refused() {
     for sql in [
         "DELETE FROM parents WHERE id = 1",
         "UPDATE parents SET id = 10 WHERE id = 1",
+        "UPDATE parents SET ID = 10 WHERE id = 1",
     ] {
         let err = mutate(&live, sql, MutationMode::Apply)
             .await
@@ -199,18 +209,20 @@ async fn cascading_foreign_keys_are_refused() {
     assert_eq!(count("SELECT COUNT(*) FROM children").await, 2);
 }
 
+/// Sem regra de tabela, a view não passa pela conferência das tabelas que ela lê e chega à
+/// recusa de view da escrita. A view do `UPDATE` não lê a tabela alterada, o que o MySQL
+/// recusaria com o erro 1443.
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn stored_functions_and_views_are_refused() {
-    // Sem regra de tabela, a view chega à escrita em vez de parar na conferência de views.
     let live = writer(|config| config.security.deny_tables.clear());
     let effects = "SELECT COUNT(*) FROM side_effects";
     let before = count(effects).await;
 
     for sql in [
         "UPDATE items SET note = 'f' WHERE id = 701 AND record_side_effect() = 0",
+        "UPDATE items SET note = 'f' WHERE id = 701 AND RECORD_SIDE_EFFECT() = 0",
         "UPDATE items SET note = 'f' WHERE id = 701 AND app_write.record_side_effect() = 0",
-        // A view não pode ler a tabela alterada (o MySQL recusa com o erro 1443).
         "UPDATE parents SET label = label WHERE id IN (SELECT id FROM items_effect WHERE id = 701)",
         "INSERT INTO inserts (label) SELECT 'f' FROM items_effect WHERE id = 701",
     ] {
@@ -230,11 +242,11 @@ async fn stored_functions_and_views_are_refused() {
     .expect("função nativa segue aceita");
 }
 
+/// Sem regra de tabela, a view não passa pela conferência das tabelas que ela lê e chega à
+/// checagem de engine.
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn only_innodb_tables_take_writes() {
-    // Sem regra de tabela, a view não passa pela conferência das tabelas que ela lê e chega à
-    // checagem de engine.
     let live = writer(|config| config.security.deny_tables.clear());
 
     for sql in [
@@ -340,12 +352,12 @@ async fn preflight_reads_the_plan_inside_the_transaction_and_blocks() {
     );
 }
 
+/// Outra sessão segura a linha: o `UPDATE` do dbgate espera a trava até o tempo acabar.
 #[tokio::test]
 #[ignore = "requer MySQL real com tests/fixtures/live_seed.sql"]
 async fn timeout_kills_the_write_and_nothing_is_kept() {
     let live = writer(|config| config.pool.query_timeout_ms = 1_000);
 
-    // Outra sessão segura a linha: o `UPDATE` do dbgate espera a trava até o tempo acabar.
     let mut holder = raw().await;
     let mut tx = holder.begin().await.expect("transação da outra sessão");
     sqlx::query("SELECT id FROM items WHERE id = 501 FOR UPDATE")

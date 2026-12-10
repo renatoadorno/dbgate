@@ -500,7 +500,8 @@ impl<S: SecretStore + 'static> DbgateServer<S> {
     }
 }
 
-// Sem `router`, a macro monta um router novo por chamada e ignora as rotas tiradas pelo modo.
+/// Usa o `router` do servidor: sem ele, a macro monta um router novo por chamada e ignora as
+/// rotas tiradas pelo `--readonly`.
 #[tool_handler(router = self.tool_router)]
 impl<S: SecretStore + 'static> ServerHandler for DbgateServer<S> {
     fn get_info(&self) -> ServerConfig {

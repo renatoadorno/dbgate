@@ -122,7 +122,8 @@ impl<'a> Session<'a> {
     }
 
     /// Executa a escrita aprovada; o preflight, quando ligado, julga o plano lido dentro da
-    /// transação, antes de a escrita rodar.
+    /// transação, antes de a escrita rodar. O `UPDATE` não informa linhas produzidas, então a
+    /// estimativa fica sem o desconto do `LIMIT`.
     pub async fn execute_mutation(
         &self,
         decision: &MutationDecision,
@@ -130,7 +131,6 @@ impl<'a> Session<'a> {
     ) -> Result<MutationRun> {
         let action = self.preflight_action();
         let max_examined_rows = self.config.security.max_examined_rows;
-        // O `UPDATE` não informa linhas produzidas: a estimativa fica sem o desconto do `LIMIT`.
         let check = |plan| judge_plan(plan, action, None, max_examined_rows);
         let preflight: Option<PlanCheck<'_>> = match action {
             PreflightAction::Skip => None,

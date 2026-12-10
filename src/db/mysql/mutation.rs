@@ -64,7 +64,8 @@ enum Interrupted {
 
 impl MysqlPoolManager {
     /// Plano, escrita e teto de linhas numa transação própria, encerrada com `COMMIT` ou
-    /// `ROLLBACK`.
+    /// `ROLLBACK`. No estouro do tempo, o `KILL QUERY` para a escrita em curso, e a conexão
+    /// descartada leva junto a transação, que o servidor desfaz.
     pub async fn execute_mutation(
         &self,
         config: &ConnectionConfig,
@@ -85,8 +86,6 @@ impl MysqlPoolManager {
             }),
             Err(Interrupted::Failed(err)) => Err(err),
             Err(Interrupted::TimedOut) => {
-                // O `KILL QUERY` para a escrita em curso; a conexão descartada leva junto a
-                // transação, que o servidor desfaz.
                 conn.close_on_drop();
                 drop(conn);
                 kill_running_query(config, connection_id).await;
@@ -98,6 +97,8 @@ impl MysqlPoolManager {
     }
 }
 
+/// Quando o `COMMIT` ou o `ROLLBACK` falha, descartar a conexão desfaz no servidor o que a
+/// transação ainda tiver aberto.
 async fn run_transaction(
     conn: &mut PoolConnection<MySql>,
     config: &ConnectionConfig,
@@ -137,7 +138,6 @@ async fn run_transaction(
         tx.rollback().await
     };
     if let Err(err) = ended {
-        // Descartar a conexão desfaz no servidor o que a transação ainda tiver aberto.
         conn.close_on_drop();
         if committing {
             return Err(Interrupted::Failed(DbgateError::DatabaseQueryError {

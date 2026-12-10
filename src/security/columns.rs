@@ -58,7 +58,7 @@ pub fn check_protected_columns(statement: &Statement, rules: &ColumnRules) -> Re
 
 /// Recusa a mutação que copia uma coluna protegida para outra coluna, onde a leitura a
 /// veria sem máscara. Filtros continuam livres, como na leitura; o valor só pode voltar para
-/// a própria coluna (`SET email = LOWER(email)`).
+/// a própria coluna (`SET email = LOWER(email)`). `DELETE` não grava valor.
 pub fn check_written_columns(statement: &Statement, rules: &ColumnRules) -> Result<()> {
     if rules.is_empty() {
         return Ok(());
@@ -67,7 +67,6 @@ pub fn check_written_columns(statement: &Statement, rules: &ColumnRules) -> Resu
     match statement {
         Statement::Insert(insert) => walker.insert(insert),
         Statement::Update(update) => walker.update(update),
-        // `DELETE` não grava valor.
         _ => Ok(()),
     }
 }

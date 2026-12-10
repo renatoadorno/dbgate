@@ -132,11 +132,10 @@ fn records_every_table_and_the_target() {
     )
     .expect("UPDATE com subquery");
     assert_eq!(decision.target.table, "orders");
-    let mut tables: Vec<_> = decision
-        .referenced_tables
-        .iter()
-        .map(|table| table.table.as_str())
-        .collect();
+    let mut tables = Vec::new();
+    for table in &decision.referenced_tables {
+        tables.push(table.table.as_str());
+    }
     tables.sort_unstable();
     assert_eq!(tables, ["customers", "orders"]);
 }

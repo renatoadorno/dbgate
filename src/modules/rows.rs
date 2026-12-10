@@ -18,7 +18,14 @@ pub fn column_index(result: &QueryResultSet, name: &str) -> Option<usize> {
 pub fn text_at(row: &[CellValue], index: Option<usize>) -> Option<&str> {
     match row.get(index?)? {
         CellValue::String(text) => Some(text),
-        _ => None,
+        CellValue::Null
+        | CellValue::Bool(_)
+        | CellValue::Int(_)
+        | CellValue::Uint(_)
+        | CellValue::Float(_)
+        | CellValue::Decimal(_)
+        | CellValue::Json(_)
+        | CellValue::Bytes(_) => None,
     }
 }
 

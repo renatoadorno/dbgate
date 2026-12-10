@@ -215,7 +215,13 @@ async fn tools_list_exposes_every_tool_with_its_parameters() {
 
     let tools = list_tools(&mut client).await;
 
-    let mut expected: Vec<&str> = READ_TOOLS.iter().chain(&WRITE_TOOLS).copied().collect();
+    let mut expected = Vec::new();
+    for name in READ_TOOLS {
+        expected.push(name);
+    }
+    for name in WRITE_TOOLS {
+        expected.push(name);
+    }
     expected.sort_unstable();
     assert_eq!(tool_names(&tools), expected);
 

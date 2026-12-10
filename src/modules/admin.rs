@@ -226,7 +226,16 @@ async fn find_process(session: &Session<'_>, process_id: u64) -> Result<Process>
     let time_s = match column_index(&found, "time_s").and_then(|index| row.get(index)) {
         Some(CellValue::Int(seconds)) => Some(*seconds),
         Some(CellValue::Uint(seconds)) => i64::try_from(*seconds).ok(),
-        _ => None,
+        Some(
+            CellValue::Null
+            | CellValue::Bool(_)
+            | CellValue::Float(_)
+            | CellValue::Decimal(_)
+            | CellValue::String(_)
+            | CellValue::Json(_)
+            | CellValue::Bytes(_),
+        )
+        | None => None,
     };
     Ok(Process {
         user: text("user"),

@@ -10,6 +10,9 @@ use std::ops::ControlFlow;
 use sqlparser::ast::{BinaryOperator, Expr, Query, UnaryOperator, Value, Visit, Visitor};
 
 /// Indica se o filtro deixa passar todas as linhas da tabela.
+///
+/// Uma condição sem coluna vale igual para toda linha. Sem conseguir calcular o valor
+/// (`NOW() > '2020-01-01'`, `RAND() < 0.5`), o guard não arrisca.
 pub fn selects_every_row(filter: &Expr) -> bool {
     match filter {
         Expr::Nested(inner) => selects_every_row(inner),
@@ -29,21 +32,19 @@ pub fn selects_every_row(filter: &Expr) -> bool {
             pattern,
             ..
         } if is_match_all_pattern(pattern) => true,
-        // Uma condição sem coluna vale igual para toda linha. Sem conseguir calcular o valor
-        // (`NOW() > '2020-01-01'`, `RAND() < 0.5`), o guard não arrisca.
         _ if is_constant(filter) => evaluate(filter) != Some(false),
         _ => false,
     }
 }
 
 fn compares_column_with_itself(left: &Expr, op: &BinaryOperator, right: &Expr) -> bool {
-    let reflexive = matches!(
-        op,
+    let reflexive = match op {
         BinaryOperator::Eq
-            | BinaryOperator::GtEq
-            | BinaryOperator::LtEq
-            | BinaryOperator::Spaceship
-    );
+        | BinaryOperator::GtEq
+        | BinaryOperator::LtEq
+        | BinaryOperator::Spaceship => true,
+        _ => false,
+    };
     reflexive && left == right && !is_constant(left)
 }
 
@@ -54,7 +55,15 @@ fn is_match_all_pattern(pattern: &Expr) -> bool {
     let (Value::SingleQuotedString(text) | Value::DoubleQuotedString(text)) = &literal.value else {
         return false;
     };
-    !text.is_empty() && text.chars().all(|ch| ch == '%')
+    if text.is_empty() {
+        return false;
+    }
+    for ch in text.chars() {
+        if ch != '%' {
+            return false;
+        }
+    }
+    true
 }
 
 /// Sem coluna da tabela e sem subquery: o valor não muda de uma linha para outra.
@@ -66,6 +75,7 @@ fn is_constant(expr: &Expr) -> bool {
     }
 }
 
+/// Para na primeira coluna ou subquery. `@variavel` é da sessão, igual para toda linha.
 struct RowDependence;
 
 impl Visitor for RowDependence {
@@ -77,7 +87,6 @@ impl Visitor for RowDependence {
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
         match expr {
-            // `@variavel` é da sessão, igual para toda linha.
             Expr::Identifier(ident) if ident.value.starts_with('@') => ControlFlow::Continue(()),
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => ControlFlow::Break(()),
             _ => ControlFlow::Continue(()),

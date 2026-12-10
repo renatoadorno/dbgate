@@ -149,12 +149,8 @@ async fn check_cascades(
             continue;
         };
         let touches_key = is_delete
-            || text_at(row, parent_column).is_some_and(|column| {
-                decision
-                    .written_columns
-                    .iter()
-                    .any(|written| written.eq_ignore_ascii_case(column))
-            });
+            || text_at(row, parent_column)
+                .is_some_and(|column| contains_ignoring_case(&decision.written_columns, column));
         if !touches_key {
             continue;
         }
@@ -187,7 +183,19 @@ async fn check_cascades(
 }
 
 fn changes_children(rule: &str) -> bool {
-    matches!(rule, "CASCADE" | "SET NULL" | "SET DEFAULT")
+    match rule {
+        "CASCADE" | "SET NULL" | "SET DEFAULT" => true,
+        _ => false,
+    }
+}
+
+fn contains_ignoring_case(names: &[String], name: &str) -> bool {
+    for candidate in names {
+        if candidate.eq_ignore_ascii_case(name) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Função sem schema no nome pode ser armazenada no banco da conexão. O `information_schema`
@@ -206,11 +214,7 @@ async fn check_stored_functions(session: &Session<'_>, decision: &MutationDecisi
         let Some(stored) = text_at(row, name) else {
             continue;
         };
-        let called = decision
-            .called_functions
-            .iter()
-            .any(|function| function.eq_ignore_ascii_case(stored));
-        if called {
+        if contains_ignoring_case(&decision.called_functions, stored) {
             return Err(stored_function_error(stored));
         }
     }
@@ -248,7 +252,8 @@ async fn check_no_views(session: &Session<'_>, decision: &MutationDecision) -> R
 }
 
 /// Trigger grava fora da contagem; o `information_schema` só mostra os das tabelas em que o
-/// usuário tem o privilégio `TRIGGER`.
+/// usuário tem o privilégio `TRIGGER`. `ON DUPLICATE KEY UPDATE` dispara os triggers de
+/// `UPDATE` além dos de `INSERT`.
 async fn trigger_warnings(
     session: &Session<'_>,
     decision: &MutationDecision,
@@ -264,7 +269,6 @@ async fn trigger_warnings(
         .await?;
     let name = column_index(&found, "trigger_name");
     let event = column_index(&found, "event");
-    // `ON DUPLICATE KEY UPDATE` dispara os triggers de `UPDATE` além dos de `INSERT`.
     let upserts =
         decision.category == StatementCategory::Insert && !decision.written_columns.is_empty();
 

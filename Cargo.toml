@@ -43,5 +43,8 @@ zeroize = { version = "1", features = ["derive"] }
 [lints.rust]
 unsafe_code = "forbid"
 
+[lints.clippy]
+match_like_matches_macro = "allow"
+
 [dev-dependencies]
 tempfile = "3"

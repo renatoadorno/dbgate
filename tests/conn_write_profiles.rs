@@ -88,6 +88,7 @@ async fn edit_sets_profiles_per_origin_and_the_write_knobs() {
     assert_eq!(closed.profile, SecurityProfile::SafeWrite);
 }
 
+/// Fora da CLI (cofre editado à mão, outro chamador do repositório) o cofre também recusa.
 #[tokio::test]
 async fn custom_profile_and_zero_ceiling_are_refused() {
     let repo = repo_with("dev", Environment::Dev);
@@ -97,7 +98,6 @@ async fn custom_profile_and_zero_ceiling_are_refused() {
         .await
         .expect_err("teto zero");
 
-    // Fora da CLI (cofre editado à mão, outro chamador do repositório) o cofre também recusa.
     let alias = ConnectionAlias::parse("dev").expect("apelido válido");
     let mut stored = repo.get(&alias).expect("conexão");
     stored.security.mcp_profile = SecurityProfile::Custom;

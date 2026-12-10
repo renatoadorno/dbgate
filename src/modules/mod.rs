@@ -16,7 +16,7 @@ mod session;
 mod views;
 pub mod write;
 
-pub use admin::{KillReport, KillScope, OptimizeReport};
+pub use admin::{KillReport, KillScope, OptimizeMessage, OptimizeReport};
 pub use inspection::TableListing;
 pub use session::{Session, TableStorage};
 pub use write::MutationReport;
@@ -294,6 +294,9 @@ impl<S: SecretStore> Gateway<S> {
     }
 
     /// Interrompe a consulta (ou, pela CLI, a sessão) de outro processo; perfil `maintenance`.
+    ///
+    /// O SQL do `KILL` é do dbgate, não do chamador: a auditoria guarda o processo em campo
+    /// próprio, que o mascaramento de literais não apaga.
     pub async fn kill(
         &self,
         ctx: &ExecutionContext,
@@ -306,8 +309,6 @@ impl<S: SecretStore> Gateway<S> {
             KillScope::Query => AuditOperation::KillQuery,
             KillScope::Connection => AuditOperation::KillConnection,
         };
-        // O SQL do `KILL` é do dbgate, não do chamador: o processo vai em campo próprio, que o
-        // mascaramento de literais não apaga.
         let subject = AuditSubject {
             operation,
             sql: None,
