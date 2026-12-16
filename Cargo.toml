@@ -1,9 +1,10 @@
 [package]
 name = "dbgate"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/renatoadorno/dbgate"
 description = "Gateway seguro em binário único (CLI + MCP) para agentes e humanos acessarem bancos MySQL"
 keywords = ["mysql", "mcp", "cli", "database", "security"]
 categories = ["command-line-utilities", "database"]
@@ -48,3 +49,9 @@ match_like_matches_macro = "allow"
 
 [dev-dependencies]
 tempfile = "3"
+
+# O binário distribuído nos releases: menor e sem símbolos de depuração.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
