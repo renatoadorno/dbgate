@@ -10,7 +10,18 @@
 claude mcp add dbgate -- dbgate mcp --connection local-dev
 ```
 
-**Outros clientes** (`.mcp.json`, `claude_desktop_config.json` e similares):
+**Codex CLI:**
+
+```sh
+codex mcp add dbgate -- dbgate mcp --connection local-dev
+```
+
+**Clientes com `mcpServers`:**
+
+- Claude Desktop: `claude_desktop_config.json`, em `~/Library/Application Support/Claude/` no macOS e `%APPDATA%\Claude\` no Windows;
+- Cursor: `~/.cursor/mcp.json`, ou `.cursor/mcp.json` no projeto;
+- Gemini CLI: `~/.gemini/settings.json`, ou `.gemini/settings.json` no projeto;
+- `.mcp.json` na raiz do projeto.
 
 ```json
 {
@@ -23,7 +34,21 @@ claude mcp add dbgate -- dbgate mcp --connection local-dev
 }
 ```
 
-Se o cliente não enxergar o `PATH` do shell, use o caminho absoluto do binário, como `~/.cargo/bin/dbgate`.
+**VS Code** (`.vscode/mcp.json`): a chave raiz é `servers`, e `type` é obrigatório.
+
+```json
+{
+  "servers": {
+    "dbgate": {
+      "type": "stdio",
+      "command": "dbgate",
+      "args": ["mcp", "--connection", "local-dev"]
+    }
+  }
+}
+```
+
+Aplicativo de desktop, como o Claude Desktop, não herda o `PATH` do shell: use o caminho absoluto do binário, como `/Users/voce/.local/bin/dbgate` ou `C:\\Tools\\dbgate.exe` (no JSON, a barra invertida vai dobrada).
 
 ## Travar numa conexão
 

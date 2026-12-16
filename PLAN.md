@@ -314,6 +314,7 @@ dbgate/
 - Documentação completa em pt-BR (`README.md`, guia de configuração para clientes MCP, guia de segurança e políticas).
 - Pipeline de CI (`clippy`, `fmt`, testes unitários e testes de integração com MySQL em container).
 - Build de releases cross-platform (macOS ARM/Intel, Linux x86_64/ARM64, Windows) com arquivos `LICENSE-MIT` e `LICENSE-APACHE`.
+  - Entregue: `ci.yml` (fmt, clippy, testes em Linux/macOS/Windows, build release na `rust-version` e suítes live) e `release.yml` (tag `v*`, cinco alvos, Linux estático com musl, `SHA256SUMS`); instalação pelos releases e guia por cliente MCP na documentação; versão 1.1.0.
 
 ## 9. Decisões definidas
 
