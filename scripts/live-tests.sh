@@ -45,4 +45,4 @@ fi
 log::info "subindo o MySQL de teste em 127.0.0.1:$DBGATE_LIVE_PORT"
 docker compose up --detach --wait
 
-cargo test --test tools_live --test write_live --test admin_live --test mcp_server --test mysql_live -- --ignored ${ARGS_REST[@]+"${ARGS_REST[@]}"}
+cargo test --locked --test tools_live --test write_live --test admin_live --test mcp_server --test mysql_live -- --ignored ${ARGS_REST[@]+"${ARGS_REST[@]}"}
