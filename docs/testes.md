@@ -44,3 +44,12 @@ export DBGATE_LIVE_OPS_USER=ops DBGATE_LIVE_OPS_PASSWORD=ops-live-pass
 export DBGATE_LIVE_RW_USER=rw DBGATE_LIVE_RW_PASSWORD=rw-live-pass
 cargo test --test tools_live --test write_live --test admin_live --test mcp_server --test mysql_live -- --ignored
 ```
+
+## CI
+
+O GitHub Actions (`.github/workflows/ci.yml`) roda a cada push na `main` e em cada pull request:
+
+- `cargo fmt --check` e `cargo clippy --all-targets -- -D warnings`;
+- `cargo test` no Linux, no macOS e no Windows;
+- build em release com a `rust-version` do `Cargo.toml`, porque o rustc antigo já falhou só em release;
+- `scripts/live-tests.sh`, com o MySQL em container.

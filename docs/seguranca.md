@@ -165,6 +165,7 @@ As regras e os limites de saída são os padrões acima. A CLI ainda não oferec
 - **Resultado vazio sai sem a lista de colunas.**
 - **MySQL 5.7 tem fallbacks no código, mas não foi testado contra um servidor real.**
 - **A trilha é um registro local, não uma prova.** Quem tem acesso ao usuário do sistema pode editá-la ou apagá-la.
+- **No Windows, trilha e cache não ganham permissão própria.** Os modos `0700` e `0600` só existem no macOS e no Linux; no Windows, os arquivos herdam as permissões da pasta do perfil do usuário.
 - **A contagem de linhas é a do MySQL.** No `UPDATE`, conta as linhas casadas pelo `WHERE`, mesmo as que já tinham o valor. No `INSERT ... ON DUPLICATE KEY UPDATE`, conta 2 por linha atualizada.
 - **O freio limita, não impede o trabalho.** Até o teto, as linhas são escritas e travadas antes do `ROLLBACK`, e o plano ainda pode varrer muitas linhas para achá-las. Em `prod`, o preflight recusa o plano caro antes da escrita.
 - **O `--dry-run` executa de verdade.** Trava as linhas até o `ROLLBACK`, dispara os triggers e consome valores de `AUTO_INCREMENT`.
